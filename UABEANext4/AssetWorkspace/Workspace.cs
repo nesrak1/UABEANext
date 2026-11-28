@@ -8,6 +8,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using UABEANext4.Logic.CabMap;
 using UABEANext4.Logic.Configuration;
 using UABEANext4.Plugins;
 using UABEANext4.Util;
@@ -21,6 +22,8 @@ public partial class Workspace : ObservableObject
     public AssetNamer Namer { get; }
 
     public Mutex ModifyMutex { get; } = new Mutex();
+
+    public CabMapFile? CabMap { get; set; } = null;
 
     // this should be its own class
     [ObservableProperty]
@@ -556,6 +559,7 @@ public partial class Workspace : ObservableObject
         ItemLookup.Clear();
         UnsavedItems.Clear();
         ModifiedItems.Clear();
+        CabMap = null;
     }
 
     public void RenameFile(WorkspaceItem wsItem, string newName)
