@@ -17,12 +17,18 @@ public class CabMapFile
     public string AbsoluteDataPath { get; set; } = string.Empty;
     public List<string> StringTable = [];
     public Dictionary<string, CabMapLookupEntry> FileToRelPath = [];
+    public Dictionary<string, HashSet<int>> FileReferenceLookup = [];
+
+    private const uint Magic = 0x6d626355;
+    private const uint LatestVersion = 0;
 
     private static int ReadVarInt(AssetsFileReader reader)
     {
+        var dbgPos = reader.Position;
+
         var firstByte = reader.ReadByte();
         var sizeField = firstByte & 3;
-        return sizeField switch
+        var value = sizeField switch
         {
             0 => firstByte >> 2,
             1 => (reader.ReadByte() << 6) | (firstByte >> 2),
@@ -33,6 +39,8 @@ public class CabMapFile
             // we don't really need negative, but just in case, it's here.
             _ => reader.ReadInt32()
         };
+
+        return value;
     }
 
     private static void WriteVarInt(AssetsFileWriter writer, int value)
@@ -49,12 +57,12 @@ public class CabMapFile
         }
         else if (value <= 0x3fff)
         {
-            writer.Write((byte)(((value & 0x3f) << 2) | 1));
+            writer.Write((byte)((value << 2) | 1));
             writer.Write((byte)(value >> 6));
         }
         else if (value <= 0x3fffff)
         {
-            writer.Write((byte)(((value & 0x3f) << 2) | 2));
+            writer.Write((byte)((value << 2) | 2));
             writer.Write((ushort)(value >> 6));
         }
         else
@@ -107,6 +115,18 @@ public class CabMapFile
         return true;
     }
 
+    private HashSet<int> GetFileReferenceList(string key)
+    {
+        if (FileReferenceLookup.TryGetValue(key, out var indexList))
+        {
+            return indexList;
+        }
+
+        var newList = new HashSet<int>();
+        FileReferenceLookup[key] = newList;
+        return newList;
+    }
+
     public void Scan(string directory, out List<(string, string)> duplicateFiles)
     {
         duplicateFiles = [];
@@ -124,7 +144,22 @@ public class CabMapFile
                     continue;
                 }
 
-                AddFileToLookup(Path.GetFileName(filePath), directory, filePath, fileHash, duplicateFiles);
+                reader.Position = 0;
+
+                var assetsFile = new AssetsFile();
+                assetsFile.Read(reader);
+
+                // todo: handle Resources/ folder
+                var fileKey = Path.GetFileName(filePath);
+                AddFileToLookup(fileKey, directory, filePath, fileHash, duplicateFiles);
+
+                var fileKeyStrIndex = GetOrAddString(fileKey);
+                var externals = assetsFile.Metadata.Externals;
+                foreach (var external in externals)
+                {
+                    var refList = GetFileReferenceList(external.PathName);
+                    refList.Add(fileKeyStrIndex);
+                }
             }
             else if (detectedType == DetectedFileType.BundleFile)
             {
@@ -133,6 +168,8 @@ public class CabMapFile
                 {
                     continue;
                 }
+
+                reader.Position = 0;
 
                 var bundleFile = new AssetBundleFile();
                 bundleFile.Read(reader);
@@ -166,11 +203,30 @@ public class CabMapFile
                     continue;
                 }
 
-                var archiveKeyPrefix = "archive:/" + archiveDirName + "/";
+                var isDataUnity3d = Path.GetFileName(filePath) == "data.unity3d";
+                var archiveKeyPrefix = isDataUnity3d ? string.Empty : "archive:/" + archiveDirName + "/";
                 foreach (var dirInfo in dirInfos)
                 {
                     var key = archiveKeyPrefix + dirInfo.Name;
                     AddFileToLookup(key, directory, filePath, fileHash, duplicateFiles);
+
+                    if (dirInfo.IsSerialized)
+                    {
+                        var assetsFileStream = new SegmentStream(
+                            bundleFile.DataReader.BaseStream, dirInfo.Offset, dirInfo.DecompressedSize
+                        );
+
+                        var assetsFile = new AssetsFile();
+                        assetsFile.Read(assetsFileStream);
+
+                        var fileKeyStrIndex = GetOrAddString(key);
+                        var externals = assetsFile.Metadata.Externals;
+                        foreach (var external in externals)
+                        {
+                            var refList = GetFileReferenceList(external.PathName);
+                            refList.Add(fileKeyStrIndex);
+                        }
+                    }
                 }
             }
         }
@@ -181,6 +237,15 @@ public class CabMapFile
     public void Read(AssetsFileReader reader)
     {
         reader.BigEndian = false;
+
+        var magic = reader.ReadUInt32();
+        if (magic != Magic)
+            return;
+
+        var version = reader.ReadInt32();
+        if (version > LatestVersion)
+            return;
+
         reader.Position += sizeof(long); // absoluteDataPathOffset
 
         var stringTableEntryCount = ReadVarInt(reader);
@@ -193,12 +258,7 @@ public class CabMapFile
         var fileCount = ReadVarInt(reader);
         for (int i = 0; i < fileCount; i++)
         {
-            var entryStringSize = ReadVarInt(reader);
-
-            var isArchiveEntry = (entryStringSize & 1) != 0;
-            var entryString = isArchiveEntry
-                ? "archive:/" + reader.ReadStringLength(entryStringSize >> 1)
-                : reader.ReadStringLength(entryStringSize >> 1);
+            var entryString = StringTable[ReadVarInt(reader)];
 
             var pathIndicesSize = ReadVarInt(reader);
             var indexList = new List<int>(pathIndicesSize);
@@ -211,6 +271,22 @@ public class CabMapFile
             FileToRelPath[entryString] = new CabMapLookupEntry(indexList, fileHash);
         }
 
+        var refCount = ReadVarInt(reader);
+        for (int i = 0; i < refCount; i++)
+        {
+            var usedFile = StringTable[ReadVarInt(reader)];
+
+            var fileUsersCount = ReadVarInt(reader);
+            var referenceList = new HashSet<int>();
+            for (int j = 0; j < fileUsersCount; j++)
+            {
+                // leaving this as an index to reduce duplicate strings
+                referenceList.Add(ReadVarInt(reader));
+            }
+
+            FileReferenceLookup[usedFile] = referenceList;
+        }
+
         AbsoluteDataPath = reader.ReadCountStringInt32();
         AbsoluteDataPath = AbsoluteDataPath.Replace('/', Path.DirectorySeparatorChar);
     }
@@ -219,8 +295,21 @@ public class CabMapFile
     {
         writer.BigEndian = false;
 
+        writer.Write(Magic);
+        writer.Write(LatestVersion);
+
         var absoluteDataPathOffsetPos = writer.Position;
         writer.Write((long)0); // absoluteDataPathOffset
+
+        // add keys to string table if they haven't already been added
+        foreach (var entry in FileToRelPath)
+        {
+            _ = GetOrAddString(entry.Key);
+        }
+        foreach (var entry in FileReferenceLookup)
+        {
+            _ = GetOrAddString(entry.Key);
+        }
 
         WriteVarInt(writer, StringTable.Count);
         foreach (string entry in StringTable)
@@ -232,14 +321,7 @@ public class CabMapFile
         WriteVarInt(writer, FileToRelPath.Count);
         foreach (var entry in FileToRelPath)
         {
-            var startsWithArchive = entry.Key.StartsWith("archive:/");
-            var archiveFlag = startsWithArchive ? 1 : 0;
-            var archiveStrippedKey = startsWithArchive
-                ? entry.Key["archive:/".Length..]
-                : entry.Key;
-
-            WriteVarInt(writer, (archiveStrippedKey.Length << 1) | archiveFlag);
-            writer.WriteRawString(archiveStrippedKey);
+            WriteVarInt(writer, GetOrAddString(entry.Key));
 
             var pathIndices = entry.Value.PathIndices;
             WriteVarInt(writer, pathIndices.Count);
@@ -248,8 +330,21 @@ public class CabMapFile
                 WriteVarInt(writer, indexEntry);
             }
 
+            // must be sure the hash is 20 bytes!
             var fileHash = entry.Value.FileHash;
             writer.Write(fileHash);
+        }
+
+        WriteVarInt(writer, FileReferenceLookup.Count);
+        foreach (var entry in FileReferenceLookup)
+        {
+            WriteVarInt(writer, GetOrAddString(entry.Key));
+
+            WriteVarInt(writer, entry.Value.Count);
+            foreach (var indexEntry in entry.Value)
+            {
+                WriteVarInt(writer, indexEntry);
+            }
         }
 
         var absoluteDataPathOffset = writer.Position;
