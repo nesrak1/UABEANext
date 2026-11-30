@@ -1,5 +1,5 @@
-﻿using AssetsTools.NET.Extra;
-using Avalonia.Platform;
+﻿using AssetsTools.NET;
+using AssetsTools.NET.Extra;
 using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.DependencyInjection;
@@ -13,11 +13,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
+using UABEANext4.Logic.CabMap;
 using UABEANext4.Logic.Configuration;
 using UABEANext4.Services;
 using UABEANext4.Util;
@@ -52,10 +54,8 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private string _windowTitle = DefaultWindowTitle;
 
+    // note: client side decorations still only experimental for linux
     public bool UsesChrome => OperatingSystem.IsWindows();
-    public ExtendClientAreaChromeHints ChromeHints => UsesChrome
-        ? ExtendClientAreaChromeHints.PreferSystemChrome
-        : ExtendClientAreaChromeHints.Default;
 
     // state
     private List<AssetsFileInstance> _lastLoadedFiles = [];
@@ -216,6 +216,13 @@ public partial class MainViewModel : ViewModelBase
                 filePaths.AddRange(Directory.GetFiles(path, "*", SearchOption.AllDirectories));
         }
 
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            // I've observed Directory.GetFiles being sorted on windows but
+            // not on linux, so for consistency, let's sort for linux only.
+            filePaths.Sort();
+        }
+
         var totalCount = filePaths.Count;
         if (totalCount == 0)
         {
@@ -306,51 +313,7 @@ public partial class MainViewModel : ViewModelBase
             await MessageBoxUtil.ShowDialog("Some files failed to load", fullErrorStr);
         }
 
-        // load class database for these files (or request user to provide one)
-        if (Workspace.Manager.ClassDatabase is null)
-        {
-            var anySerializedItems = false;
-            foreach (var rootItem in Workspace.RootItems)
-            {
-                if (rootItem.ObjectType == WorkspaceItemType.AssetsFile)
-                {
-                    anySerializedItems = true;
-                    break;
-                }
-                else if (rootItem.ObjectType == WorkspaceItemType.BundleFile)
-                {
-                    foreach (var childItem in rootItem.Children)
-                    {
-                        if (rootItem.ObjectType == WorkspaceItemType.AssetsFile)
-                        {
-                            anySerializedItems = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (anySerializedItems)
-                {
-                    break;
-                }
-            }
-
-            if (anySerializedItems)
-            {
-                var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-                var version = await dialogService.ShowDialog(new VersionSelectViewModel());
-                if (version is not null)
-                {
-                    Workspace.Manager.LoadClassDatabaseFromPackage(version);
-                }
-            }
-        }
-
-        if (Workspace.Manager.ClassDatabase is not null && databaseStartedUnloaded)
-        {
-            var cldbVersion = Workspace.Manager.ClassDatabase.Header.Version.ToString();
-            WindowTitle = $"{DefaultWindowTitle} (workspace ver {cldbVersion})";
-        }
+        LoadDatabaseOrAskUser(databaseStartedUnloaded);
     }
 
     public async void FileOpen()
@@ -364,7 +327,8 @@ public partial class MainViewModel : ViewModelBase
         var result = await storageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Open a file",
-            FileTypeFilter = [
+            FileTypeFilter =
+            [
                 new FilePickerFileType("All files (*.*)") { Patterns = [ "*" ] }
             ],
             AllowMultiple = true
@@ -814,6 +778,54 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    private async void LoadDatabaseOrAskUser(bool databaseStartedUnloaded)
+    {
+        if (Workspace.Manager.ClassDatabase is null)
+        {
+            var anySerializedItems = false;
+            foreach (var rootItem in Workspace.RootItems)
+            {
+                if (rootItem.ObjectType == WorkspaceItemType.AssetsFile)
+                {
+                    anySerializedItems = true;
+                    break;
+                }
+                else if (rootItem.ObjectType == WorkspaceItemType.BundleFile)
+                {
+                    foreach (var childItem in rootItem.Children)
+                    {
+                        if (rootItem.ObjectType == WorkspaceItemType.AssetsFile)
+                        {
+                            anySerializedItems = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (anySerializedItems)
+                {
+                    break;
+                }
+            }
+
+            if (anySerializedItems)
+            {
+                var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+                var version = await dialogService.ShowDialog(new VersionSelectViewModel());
+                if (version is not null)
+                {
+                    Workspace.Manager.LoadClassDatabaseFromPackage(version);
+                }
+            }
+        }
+
+        if (Workspace.Manager.ClassDatabase is not null && databaseStartedUnloaded)
+        {
+            var cldbVersion = Workspace.Manager.ClassDatabase.Header.Version.ToString();
+            WindowTitle = $"{DefaultWindowTitle} (workspace ver {cldbVersion})";
+        }
+    }
+
     public void ShowAssetInfoDialog()
     {
         var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
@@ -843,6 +855,106 @@ public partial class MainViewModel : ViewModelBase
 
         var fileInsts = GetSelectedDocFileInsts();
         dialogService.Show(new AssetDataSearchViewModel(Workspace, fileInsts));
+    }
+
+    public async void BuildCabMap()
+    {
+        var storageProvider = StorageService.GetStorageProvider();
+        if (storageProvider is null)
+        {
+            return;
+        }
+
+        var scanDirPickResult = await storageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Open a folder to scan",
+            AllowMultiple = true
+        });
+
+        var scanDirResults = FileDialogUtils.GetOpenFolderDialogFolders(scanDirPickResult);
+        if (scanDirResults.Length < 1)
+        {
+            return;
+        }
+
+        var scanDirResult = scanDirResults[0];
+        var cabMapFile = new CabMapFile();
+        cabMapFile.Scan(scanDirResult, out var duplicateFiles);
+
+        if (duplicateFiles.Count > 0)
+        {
+            var fullErrorSb = new StringBuilder();
+            fullErrorSb.AppendLine("Duplicate files skipped:");
+            foreach (var duplicateFileInfo in duplicateFiles)
+            {
+                fullErrorSb.AppendLine($"Tried to scan {duplicateFileInfo.Item1} from {duplicateFileInfo.Item2} but it was already encountered.");
+            }
+        }
+
+        var assemblyPath = Path.GetDirectoryName(typeof(MainViewModel).Assembly.Location)!;
+        var cabMapsPath = Path.Combine(assemblyPath, "cabmaps");
+        var cabMapsPathLoc = await storageProvider.TryGetFolderFromPathAsync(cabMapsPath);
+        Directory.CreateDirectory(cabMapsPath);
+
+        var saveMapPickResult = await storageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save CAB map",
+            FileTypeChoices =
+            [
+                new FilePickerFileType("UABEA CABMap (*.ucm)") { Patterns = ["*.ucm"] },
+                new FilePickerFileType("All files (*.*)") { Patterns = ["*"] }
+            ],
+            SuggestedStartLocation = cabMapsPathLoc,
+            SuggestedFileName = "cabmap.ucm",
+        });
+
+        var saveMapResult = FileDialogUtils.GetSaveFileDialogFile(saveMapPickResult);
+        if (saveMapResult == null)
+        {
+            return;
+        }
+
+        using var writer = new AssetsFileWriter(saveMapResult);
+        cabMapFile.Write(writer);
+
+        Workspace.CabMap = cabMapFile;
+    }
+
+    public async void LoadCabMap()
+    {
+        var storageProvider = StorageService.GetStorageProvider();
+        if (storageProvider is null)
+        {
+            return;
+        }
+
+        var result = await storageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Load CAB map",
+            FileTypeFilter =
+            [
+                new FilePickerFileType("UABEA CABMap (*.ucm)") { Patterns = ["*.ucm"] },
+                new FilePickerFileType("All files (*.*)") { Patterns = ["*"] }
+            ],
+            AllowMultiple = true
+        });
+
+        var fileNames = FileDialogUtils.GetOpenFileDialogFiles(result);
+        if (fileNames is null || fileNames.Length < 1)
+            return;
+
+        var fileName = fileNames[0];
+
+        using var reader = new AssetsFileReader(fileName);
+        var cabMapFile = new CabMapFile();
+        cabMapFile.Read(reader);
+
+        Workspace.CabMap = cabMapFile;
+    }
+
+    public void UnloadCabMap()
+    {
+        Workspace.CabMap = null;
     }
 
     public void ShowOptionsDialog()
