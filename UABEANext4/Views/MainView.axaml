@@ -42,7 +42,7 @@
             </MenuItem>
             <MenuItem Header="Tools">
                 <MenuItem Header="Asset Info" Command="{Binding ShowAssetInfoDialog}" IsEnabled="{Binding Workspace.RootItems.Count}" />
-                <MenuItem Header="Search by Content" Command="{Binding ShowSearchBytesDialog}" IsEnabled="{Binding Workspace.RootItems.Count}" />
+                <MenuItem Header="Search by Content" Command="{Binding ShowSearchContentDialog}" IsEnabled="{Binding Workspace.RootItems.Count}" />
                 <Separator />
                 <MenuItem Header="Build UABEA CABMap" Command="{Binding BuildCabMap}" />
                 <MenuItem Header="Load UABEA CABMap" Command="{Binding LoadCabMap}" />

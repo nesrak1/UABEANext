@@ -11,7 +11,8 @@ namespace FontPlugin;
 
 public class FontAssetPreviewer : IUavPluginPreviewer
 {
-    private static readonly Dictionary<string, IGlyphTypeface> _fontCache = new();
+    private static readonly Dictionary<string, GlyphTypeface> _fontCache = new();
+
     private const int GLYPHS_PER_PAGE = 256; // 16x16 grid
     private const int COLUMNS = 16;
     private const int ROWS = 16;
@@ -26,27 +27,40 @@ public class FontAssetPreviewer : IUavPluginPreviewer
             : UavPluginPreviewerType.None;
     }
 
-    // This method attempts to load the font directly from the byte data using Avalonia's internal font loading mechanisms using reflection.
-    // Works on Avalonia 11, on Avalonia 12 might need adjustments if internal APIs changed.
-    private IGlyphTypeface? LoadTypefaceDirectly(byte[] data)
+    private GlyphTypeface? LoadTypefaceDirectly(byte[] data)
     {
         try
         {
-            var fontManager = FontManager.Current;
-
-            var platformImpl = (IFontManagerImpl)fontManager.GetType()
-                .GetProperty("PlatformImpl", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
-                ?.GetValue(fontManager)!;
-
             using var ms = new MemoryStream(data);
 
-            var method = platformImpl.GetType().GetMethod("TryCreateGlyphTypeface",
-                new[] { typeof(Stream), typeof(FontSimulations), typeof(IGlyphTypeface).MakeByRefType() });
+            var platformImpl = (IFontManagerImpl)FontManager.Current.GetType()
+                .GetProperty("PlatformImpl", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+                ?.GetValue(FontManager.Current)!;
 
-            object?[] args = { ms, FontSimulations.None, null };
-            var success = (bool)method!.Invoke(platformImpl, args)!;
+            var method = platformImpl.GetType().GetMethod(
+                "TryCreateGlyphTypeface",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                binder: null,
+                types: [
+                    typeof(Stream),
+                    typeof(FontSimulations),
+                    typeof(IPlatformTypeface).MakeByRefType()],
+                modifiers: null);
 
-            return success ? (IGlyphTypeface)args[2]! : null;
+            if (method is null)
+            {
+                return null;
+            }
+
+            object?[] args = [ms, FontSimulations.None, null];
+            var success = (bool)method.Invoke(platformImpl, args)!;
+
+            if (!success || args[2] is not IPlatformTypeface platformTypeface)
+            {
+                return null;
+            }
+
+            return new GlyphTypeface(platformTypeface, FontSimulations.None);
         }
         catch (Exception)
         {
@@ -54,43 +68,48 @@ public class FontAssetPreviewer : IUavPluginPreviewer
         }
     }
 
-    public PreviewResult Execute(Workspace workspace, IUavPluginFunctions funcs, AssetInst selection)
+    public PreviewResult Execute(
+        Workspace workspace,
+        IUavPluginFunctions funcs,
+        AssetInst selection)
     {
         try
         {
             var fontBaseField = FontHelper.GetByteArrayFont(workspace, selection);
             byte[] byteData = fontBaseField["m_FontData.Array"].AsByteArray;
+
             if (byteData is null || byteData.Length == 0)
             {
-                return new PreviewResult.Error("Failed to load m_FontData. Data is empty");
+                return new PreviewResult.Error(
+                    "Failed to load m_FontData. Data is empty");
             }
 
-            IGlyphTypeface? glyphTypeface = LoadTypefaceDirectly(byteData);
-            if (glyphTypeface == null)
-                return new PreviewResult.Error("Failed to load typeface");
-
+            var glyphTypeface = LoadTypefaceDirectly(byteData);
             string cacheKey = $"{selection.PathId}_{selection.TypeId}";
             _fontCache[cacheKey] = glyphTypeface;
 
-            double displaySize = 18;
+            const int maxCodepoint = 0x1FFFF;
+            const double displaySize = 18;
 
-            const int MAX_CODEPOINT = 0x1FFFF;
-            var activePages = new List<(int pageIndex, List<(int codepoint, ushort glyphIndex)> glyphs)>();
+            var activePages =
+                new List<(int PageIndex, List<(int Codepoint, ushort GlyphIndex)> Glyphs)>();
 
-            for (int page = 0; page <= MAX_CODEPOINT / GLYPHS_PER_PAGE; page++)
+            for (int page = 0; page <= maxCodepoint / GLYPHS_PER_PAGE; page++)
             {
-                var pageGlyphs = new List<(int codepoint, ushort glyphIndex)>();
+                var pageGlyphs = new List<(int Codepoint, ushort GlyphIndex)>();
                 uint startCodepoint = (uint)(page * GLYPHS_PER_PAGE);
-                uint endCodepoint = startCodepoint + GLYPHS_PER_PAGE;
+                uint endCodepoint = Math.Min(
+                    startCodepoint + GLYPHS_PER_PAGE,
+                    (uint)maxCodepoint + 1);
 
-                for (uint cp = startCodepoint; cp < endCodepoint; cp++)
+                for (uint codepoint = startCodepoint;
+                     codepoint < endCodepoint;
+                     codepoint++)
                 {
-                    if (glyphTypeface.TryGetGlyph(cp, out ushort glyphIndex))
+                    if (glyphTypeface.CharacterToGlyphMap.TryGetGlyph((int)codepoint, out ushort glyphIndex) &&
+                        glyphIndex != 0)
                     {
-                        if (glyphIndex != 0)
-                        {
-                            pageGlyphs.Add(((int)cp, glyphIndex));
-                        }
+                        pageGlyphs.Add(((int)codepoint, glyphIndex));
                     }
                 }
 
@@ -102,13 +121,19 @@ public class FontAssetPreviewer : IUavPluginPreviewer
 
             if (activePages.Count == 0)
             {
-                return new PreviewResult.Error("The font does not contain any compatible Unicode characters in the scanned range.");
+                return new PreviewResult.Error(
+                    "The font does not contain any compatible Unicode characters in the scanned range.");
             }
 
-            List<GlyphInfo> atlases = new();
-            foreach (var pageData in activePages)
+            var atlases = new List<GlyphInfo>(activePages.Count);
+
+            foreach (var page in activePages)
             {
-                atlases.Add(RenderFontPage(glyphTypeface, displaySize, pageData.pageIndex, pageData.glyphs));
+                atlases.Add(RenderFontPage(
+                    glyphTypeface,
+                    displaySize,
+                    page.PageIndex,
+                    page.Glyphs));
             }
 
             return new PreviewResult.Font(atlases);
@@ -119,9 +144,12 @@ public class FontAssetPreviewer : IUavPluginPreviewer
         }
     }
 
-    public GlyphInfo RenderFontPage(IGlyphTypeface typeface, double glyphSize, int pageIndex, List<(int codepoint, ushort glyphIndex)> pageGlyphs)
+    public GlyphInfo RenderFontPage(
+        GlyphTypeface typeface,
+        double glyphSize,
+        int pageIndex,
+        List<(int codepoint, ushort glyphIndex)> pageGlyphs)
     {
-
         int startCodepoint = pageIndex * GLYPHS_PER_PAGE;
         int endCodepoint = startCodepoint + GLYPHS_PER_PAGE - 1;
 
@@ -131,49 +159,64 @@ public class FontAssetPreviewer : IUavPluginPreviewer
         int width = (int)(COLUMNS * cellSize + padding * 2);
         int height = (int)(ROWS * cellSize + padding * 2);
 
-        var pixelSize = new PixelSize(width, height);
-        var bitmap = new RenderTargetBitmap(pixelSize, new Vector(96, 96));
+        var bitmap = new RenderTargetBitmap(
+            new PixelSize(width, height),
+            new Vector(96, 96));
 
-        var glyphMap = pageGlyphs.ToDictionary(g => g.codepoint, g => g.glyphIndex);
+        var glyphMap = pageGlyphs.ToDictionary(
+            glyph => glyph.codepoint,
+            glyph => glyph.glyphIndex);
 
-        using (var ctx = bitmap.CreateDrawingContext())
+        using (var context = bitmap.CreateDrawingContext())
         {
+            context.DrawRectangle(
+                new SolidColorBrush(Color.Parse("#1e1e1e")),
+                null,
+                new Rect(0, 0, width, height));
 
-            ctx.DrawRectangle(new SolidColorBrush(Color.Parse("#1e1e1e")), null, new Rect(0, 0, width, height));
+            var gridPen = new Pen(
+                new SolidColorBrush(Color.Parse("#2d2d2d")),
+                1);
 
-            var foreground = Brushes.White;
-            var gridPen = new Pen(new SolidColorBrush(Color.Parse("#2d2d2d")), 1);
-
-            for (int r = 0; r < ROWS; r++)
+            for (int row = 0; row < ROWS; row++)
             {
-                for (int c = 0; c < COLUMNS; c++)
+                for (int column = 0; column < COLUMNS; column++)
                 {
-                    int cellIndex = r * COLUMNS + c;
+                    int cellIndex = row * COLUMNS + column;
                     int codepoint = startCodepoint + cellIndex;
 
-                    double x = padding + c * cellSize;
-                    double y = padding + r * cellSize;
+                    double x = padding + column * cellSize;
+                    double y = padding + row * cellSize;
 
-                    ctx.DrawRectangle(null, gridPen, new Rect(x, y, cellSize, cellSize));
+                    context.DrawRectangle(
+                        null,
+                        gridPen,
+                        new Rect(x, y, cellSize, cellSize));
 
-                    if (glyphMap.TryGetValue(codepoint, out ushort glyphIndex))
+                    if (!glyphMap.TryGetValue(codepoint, out ushort glyphIndex))
                     {
-                        double estimatedGlyphWidth = glyphSize * 0.5;
-                        double glyphX = x + (cellSize - glyphSize) / 2;
-                        double glyphY = y + (cellSize - glyphSize) / 2;
+                        continue;
+                    }
 
-                        try
-                        {
-                            ushort[] indices = { glyphIndex };
-                            using var run = new GlyphRun(typeface, glyphSize, ReadOnlyMemory<char>.Empty, indices);
-                            var state = ctx.PushTransform(Matrix.CreateTranslation(glyphX, glyphY));
-                            ctx.DrawGlyphRun(foreground, run);
-                            state.Dispose();
-                        }
-                        catch
-                        {
-                            // Ignore rendering errors for individual glyphs, just leave the cell blank
-                        }
+                    double glyphX = x + (cellSize - glyphSize) / 2;
+                    double glyphY = y + (cellSize - glyphSize) / 2;
+
+                    try
+                    {
+                        using var glyphRun = new GlyphRun(
+                            typeface,
+                            glyphSize,
+                            ReadOnlyMemory<char>.Empty,
+                            new[] { glyphIndex });
+
+                        using var transform = context.PushTransform(
+                            Matrix.CreateTranslation(glyphX, glyphY));
+
+                        context.DrawGlyphRun(Brushes.White, glyphRun);
+                    }
+                    catch
+                    {
+                        // Ignore rendering errors for individual glyphs.
                     }
                 }
             }
@@ -181,7 +224,6 @@ public class FontAssetPreviewer : IUavPluginPreviewer
 
         return new GlyphInfo(startCodepoint, endCodepoint, bitmap);
     }
-
 
     public void Cleanup()
     {
