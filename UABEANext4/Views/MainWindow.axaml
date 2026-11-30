@@ -13,11 +13,12 @@
         Name="MainWindowName"
         ExtendClientAreaToDecorationsHint="{Binding UsesChrome}"
         ExtendClientAreaTitleBarHeightHint="30"
+        WindowStartupLocation="CenterScreen"
         WindowDecorations="Full"
         DragDrop.AllowDrop="True">
-  <Design.DataContext>
-    <vm:MainViewModel/>
-  </Design.DataContext>
+    <Design.DataContext>
+        <vm:MainViewModel/>
+    </Design.DataContext>
 
   <Panel Margin="{Binding #MainWindowName.OffScreenMargin}">
     <Panel Height="30" HorizontalAlignment="Center" VerticalAlignment="Top" WindowDecorationProperties.ElementRole="TitleBar">
@@ -32,7 +33,7 @@
              IsVisible="{Binding UsesChrome}"/>
     </Panel>
     <Panel Margin="0,0,0,0">
-      <v:MainView/>
+            <v:MainView/>
+        </Panel>
     </Panel>
-  </Panel>
 </Window>
