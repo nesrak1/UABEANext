@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include="Fmod5Sharp" Version="3.1.0" />
+    <PackageReference Include="IndexRange" Version="1.1.1" />
   </ItemGroup>
 
   <ItemGroup>

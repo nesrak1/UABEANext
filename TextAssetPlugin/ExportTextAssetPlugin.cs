@@ -2,7 +2,6 @@
 using Avalonia.Platform.Storage;
 using System.Text;
 using UABEANext4.AssetWorkspace;
-using UABEANext4.Logic.Configuration;
 using UABEANext4.Plugins;
 using UABEANext4.Util;
 
@@ -50,7 +49,7 @@ public class ExportTextAssetPlugin : IUavPluginOption
         }
 
         var errorBuilder = new StringBuilder();
-        var exportJustNames = ConfigurationManager.Settings.ExportImportJustNames;
+        var exportJustNames = workspace.ConfigSettings.ExportImportJustNames;
         foreach (var asset in selection)
         {
             var errorAssetName = $"{Path.GetFileName(asset.FileInstance.path)}/{asset.PathId}";
@@ -94,7 +93,7 @@ public class ExportTextAssetPlugin : IUavPluginOption
         var byteData = textBaseField["m_Script"].AsByteArray;
 
         var assetName = PathUtils.ReplaceInvalidPathChars(name);
-        var exportJustNames = ConfigurationManager.Settings.ExportImportJustNames;
+        var exportJustNames = workspace.ConfigSettings.ExportImportJustNames;
         var filePath = await funcs.ShowSaveFileDialog(new FilePickerSaveOptions()
         {
             Title = "Save text asset",

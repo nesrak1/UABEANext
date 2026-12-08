@@ -2,7 +2,6 @@
 using AssetsTools.NET.Extra;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using DynamicData;
@@ -16,8 +15,9 @@ using System.Threading.Tasks;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Interfaces;
 using UABEANext4.Logic;
+using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Logic.Search;
-using UABEANext4.Services;
 using UABEANext4.Util;
 
 namespace UABEANext4.ViewModels.Dialogs;
@@ -45,6 +45,8 @@ public partial class AssetDataSearchViewModel : ViewModelBase, IDialogAware<stri
     private readonly Workspace _workspace;
     private readonly List<AssetsFileInstance> _items;
 
+    private readonly IDialogService _dialogSvc;
+
     public string Title => "Search by Content";
     public int Width => 600;
     public int Height => 400;
@@ -55,12 +57,17 @@ public partial class AssetDataSearchViewModel : ViewModelBase, IDialogAware<stri
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public AssetDataSearchViewModel()
     {
-        _workspace = new();
+        _dialogSvc = null!;
+
+        _workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
         _items = [];
     }
 
-    public AssetDataSearchViewModel(Workspace workspace, List<AssetsFileInstance> items)
+    public AssetDataSearchViewModel(Workspace workspace, List<AssetsFileInstance> items,
+        IDialogService dialogSvc)
     {
+        _dialogSvc = dialogSvc;
+
         _workspace = workspace;
         _items = items;
     }
@@ -68,13 +75,12 @@ public partial class AssetDataSearchViewModel : ViewModelBase, IDialogAware<stri
     [RelayCommand]
     public async Task SetTypeFilter()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
         if (_filterTypes == null)
         {
             _filterTypes = SelectTypeFilterViewModel.MakeTypeFilterTypes(_workspace, _items);
         }
 
-        var result = await dialogService.ShowDialog(new SelectTypeFilterViewModel(_filterTypes));
+        var result = await _dialogSvc.ShowDialog(new SelectTypeFilterViewModel(_filterTypes));
         if (result != null)
         {
             _selectedFilterEntries = result.ToHashSet();
@@ -86,17 +92,18 @@ public partial class AssetDataSearchViewModel : ViewModelBase, IDialogAware<stri
         byte[]? searchBytes = GetSearchBytes();
         if (searchBytes is null || IsBusy)
         {
-            await MessageBoxUtil.ShowDialog("Invalid input", "Input is invalid for this search kind.");
+            await _dialogSvc.ShowMessageBox("Invalid input", "Input is invalid for this search kind.");
             return;
         }
 
-        _workspace.ModifyMutex.WaitOne();
         IsBusy = true;
         ProgressValue = 0;
         SearchResults.Clear();
 
         try
         {
+            await _workspace.ModifyMutex.WaitAsync();
+
             await Task.Run(() =>
             {
                 var allFound = new List<SearchResultItem>();
@@ -228,18 +235,18 @@ public partial class AssetDataSearchViewModel : ViewModelBase, IDialogAware<stri
                 {
                     SearchResults = new ObservableCollection<SearchResultItem>(allFound);
                     ProgressStatus = $"Done. Found {allFound.Count} assets.";
-                    _workspace.SetProgressThreadSafe(1f, ProgressStatus);
+                    //_progressSvc.SetText($"Done. Found {allFound.Count} assets.");
                 });
             });
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Search Error", ex.Message);
+            await _dialogSvc.ShowMessageBox("Search Error", ex.Message);
         }
         finally
         {
             IsBusy = false;
-            _workspace.ModifyMutex.ReleaseMutex();
+            _workspace.ModifyMutex.Release();
         }
     }
 

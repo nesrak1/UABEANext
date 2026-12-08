@@ -2,7 +2,6 @@
 using AssetsTools.NET.Extra;
 using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Messaging;
 using Dock.Model.Controls;
 using Dock.Model.Core;
@@ -13,15 +12,16 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reactive.Concurrency;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
 using UABEANext4.Logic.CabMap;
 using UABEANext4.Logic.Configuration;
-using UABEANext4.Services;
+using UABEANext4.Logic.Dialogs;
+using UABEANext4.Logic.Progress;
 using UABEANext4.Util;
 using UABEANext4.ViewModels.Dialogs;
 using UABEANext4.ViewModels.Documents;
@@ -55,15 +55,29 @@ public partial class MainViewModel : ViewModelBase
     private string _windowTitle = DefaultWindowTitle;
 
     // note: client side decorations still only experimental for linux
-    public bool UsesChrome => OperatingSystem.IsWindows();
+    public static bool UsesChrome => OperatingSystem.IsWindows();
+
+    // services
+    private readonly ViewModelFactory _vmFac;
+    private readonly IDialogService _dialogSvc;
+    private readonly ConfigurationService _configSvc;
+    public ProgressService ProgressSvc { get; }
 
     // state
     private List<AssetsFileInstance> _lastLoadedFiles = [];
 
-    public MainViewModel()
+    public MainViewModel(
+        ViewModelFactory vmFac, IDialogService dialogSvc,
+        ConfigurationService configSvc, ProgressService progressSvc,
+        IScheduler? bgScheduler = null)
     {
-        Workspace = new();
-        _factory = new MainDockFactory(Workspace);
+        _vmFac = vmFac;
+        _dialogSvc = dialogSvc;
+        _configSvc = configSvc;
+        ProgressSvc = progressSvc;
+
+        Workspace = new Workspace(dialogSvc, configSvc.Settings, bgScheduler);
+        _factory = new MainDockFactory(Workspace, vmFac);
         Layout = _factory.CreateLayout();
         if (Layout is not null)
         {
@@ -74,6 +88,7 @@ public partial class MainViewModel : ViewModelBase
         WeakReferenceMessenger.Default.Register<RequestEditAssetMessage>(this, (r, h) => ShowEditAssetDialog(h.Value));
         WeakReferenceMessenger.Default.Register<RequestCloseFileMessage>(this, OnRequestCloseFile);
         WeakReferenceMessenger.Default.Register<RequestVisitAssetMessage>(this, (r, h) => _ = OnRequestVisitAsset(r, h));
+        WeakReferenceMessenger.Default.Register<RequestOpenFileAndVisitAssetMessage>(this, (r, h) => _ = OnRequestOpenFileAndVisitAsset(h));
 
         _factory.DockableAdded += FactoryDockableAdded;
         _factory.DockableClosed += FactoryDockableClosed;
@@ -220,6 +235,8 @@ public partial class MainViewModel : ViewModelBase
         {
             // I've observed Directory.GetFiles being sorted on windows but
             // not on linux, so for consistency, let's sort for linux only.
+            // todo: this does not sort windows explorer-style where numbers
+            // get ordered correctly. should we do that?
             filePaths.Sort();
         }
 
@@ -234,62 +251,68 @@ public partial class MainViewModel : ViewModelBase
             MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount - 1, 4)
         };
 
-        Workspace.SetProgressThreadSafe(0f, "Loading files...");
-
         var duplicateFilesList = new List<DuplicateLoadInfo>();
         var stackTraceSb = new StringBuilder();
 
-        await Task.Run(() =>
+        using (var progress = await ProgressSvc.BeginAsync(filePaths.Count, "Loading files..."))
         {
-            Workspace.ModifyMutex.WaitOne();
-            Workspace.ProgressValue = 0;
-
-            var startLoadOrder = Workspace.NextLoadIndex;
-            var currentCount = 0;
-            var anyLoaded = false;
-
-            Parallel.ForEach(filePaths, options, (fileName, state, index) =>
+            await Task.Run(() =>
             {
-                if (fileName is not null)
+                try
                 {
-                    try
-                    {
-                        var fileStream = File.Open(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                        Workspace.LoadAnyFile(fileStream, startLoadOrder + (int)index);
+                    Workspace.ModifyMutex.Wait();
 
-                        var currentCountNow = Interlocked.Increment(ref currentCount);
-                        var currentProgress = currentCountNow / (float)totalCount;
-                        anyLoaded = true;
-                        Workspace.SetProgressThreadSafe(currentProgress, "Loaded " + Path.GetFileName(fileName));
-                    }
-                    catch (DuplicateWorkspaceFileException dupEx)
-                    {
-                        lock (duplicateFilesList)
-                        {
-                            duplicateFilesList.Add(dupEx.Info);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        var currentCountNow = Interlocked.Increment(ref currentCount);
-                        var currentProgress = currentCountNow / (float)totalCount;
-                        Workspace.SetProgressThreadSafe(currentProgress, "Skipping " + Path.GetFileName(fileName));
+                    var startLoadOrder = Workspace.NextLoadIndex;
+                    var anyLoaded = false;
 
-                        lock (stackTraceSb)
+                    Parallel.ForEach(filePaths, options, (fileName, state, index) =>
+                    {
+                        if (fileName is not null)
                         {
-                            stackTraceSb.AppendLine(ex.ToString());
+                            try
+                            {
+                                var fileStream = File.Open(fileName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                                Workspace.LoadAnyFile(fileStream, startLoadOrder + (int)index);
+
+                                anyLoaded = true;
+                                progress.Increment("Loaded " + Path.GetFileName(fileName));
+                            }
+                            catch (DuplicateWorkspaceFileException dupEx)
+                            {
+                                lock (duplicateFilesList)
+                                {
+                                    duplicateFilesList.Add(dupEx.Info);
+                                }
+
+                                progress.Increment("Skipping " + Path.GetFileName(fileName));
+                            }
+                            catch (Exception ex)
+                            {
+                                progress.Increment("Skipping " + Path.GetFileName(fileName));
+
+                                lock (stackTraceSb)
+                                {
+                                    stackTraceSb.AppendLine(ex.ToString());
+                                }
+                            }
                         }
-                    }
+                    });
+
+                    if (anyLoaded)
+                        progress.Complete("Done");
+                    else
+                        progress.Complete("All files skipped, nothing loaded");
+                }
+                finally
+                {
+                    Workspace.ModifyMutex.Release();
                 }
             });
+        }
 
-            if (anyLoaded)
-                Workspace.SetProgressThreadSafe(1f, "Done");
-            else
-                Workspace.SetProgressThreadSafe(1f, "All files skipped, nothing loaded");
-
-            Workspace.ModifyMutex.ReleaseMutex();
-        });
+        // items are added to the workspace through the UI context, so
+        // make sure they've all landed before anything looks for them
+        //await Workspace.WaitForPendingItemsAsync();
 
         if (duplicateFilesList.Count > 0 || stackTraceSb.Length > 0)
         {
@@ -310,7 +333,7 @@ public partial class MainViewModel : ViewModelBase
             }
 
             var fullErrorStr = fullErrorSb.ToString().TrimEnd('\r', '\n');
-            await MessageBoxUtil.ShowDialog("Some files failed to load", fullErrorStr);
+            await _dialogSvc.ShowMessageBox("Some files failed to load", fullErrorStr);
         }
 
         LoadDatabaseOrAskUser(databaseStartedUnloaded);
@@ -358,11 +381,12 @@ public partial class MainViewModel : ViewModelBase
 
     private async Task DoSaveOverwrite(IEnumerable<WorkspaceItem> items)
     {
-        var compressSave = ConfigurationManager.Settings.CompressBundlesOnSave;
+        var compressSave = _configSvc.Settings.CompressBundlesOnSave;
 
-        Workspace.ModifyMutex.WaitOne();
         try
         {
+            await Workspace.ModifyMutex.WaitAsync();
+
             var rootItems = new HashSet<WorkspaceItem>();
             foreach (var item in items)
             {
@@ -408,30 +432,31 @@ public partial class MainViewModel : ViewModelBase
             if (fileInstsToReload.Count == 0)
             {
                 if (someFailed)
-                    Workspace.SetProgressThreadSafe(1f, "All files failed to save (check if you have write access?)");
+                    ProgressSvc.SetText("All files failed to save (check if you have write access?)");
                 else
-                    Workspace.SetProgressThreadSafe(1f, "No files open to save");
+                    ProgressSvc.SetText("No files open to save");
             }
             else
             {
                 await ReloadAssetDocuments(fileInstsToReload);
                 if (someFailed)
-                    Workspace.SetProgressThreadSafe(1f, "Saved (some failed), with open saved files reloaded");
+                    ProgressSvc.SetText("Saved (some failed), with open saved files reloaded");
                 else
-                    Workspace.SetProgressThreadSafe(1f, "Saved, with open saved files reloaded");
+                    ProgressSvc.SetText("Saved, with open saved files reloaded");
             }
         }
         finally
         {
-            Workspace.ModifyMutex.ReleaseMutex();
+            Workspace.ModifyMutex.Release();
         }
     }
 
     private async Task DoSaveCopy(IEnumerable<WorkspaceItem> items)
     {
-        Workspace.ModifyMutex.WaitOne();
         try
         {
+            await Workspace.ModifyMutex.WaitAsync();
+
             var rootItems = new HashSet<WorkspaceItem>();
             foreach (var item in items)
             {
@@ -448,11 +473,11 @@ public partial class MainViewModel : ViewModelBase
                 await Workspace.SaveAs(item);
             }
 
-            Workspace.SetProgressThreadSafe(1f, "Saved");
+            ProgressSvc.SetText("Saved");
         }
         finally
         {
-            Workspace.ModifyMutex.ReleaseMutex();
+            Workspace.ModifyMutex.Release();
         }
     }
 
@@ -477,12 +502,12 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task FileSaveAll()
     {
-        await DoSaveOverwrite(Workspace.RootItems);
+        await DoSaveOverwrite(Workspace.RootItemsSnapshot);
     }
 
     public async Task FileSaveAllAs()
     {
-        await DoSaveCopy(Workspace.RootItems);
+        await DoSaveCopy(Workspace.RootItemsSnapshot);
     }
 
     public void FileCloseAll()
@@ -498,6 +523,8 @@ public partial class MainViewModel : ViewModelBase
         _factory.DocMan.Documents.Clear();
 
         WindowTitle = DefaultWindowTitle;
+
+        ProgressSvc.Clear();
     }
 
     public void ViewDuplicateTab()
@@ -548,7 +575,7 @@ public partial class MainViewModel : ViewModelBase
         {
             // fallback to all items
             fileInsts = [];
-            foreach (var item in WorkspaceItem.GetAssetsFileWorkspaceItems(Workspace.RootItems))
+            foreach (var item in WorkspaceItem.GetAssetsFileWorkspaceItems(Workspace.RootItemsSnapshot))
             {
                 if (item.Object is AssetsFileInstance fileInst)
                 {
@@ -575,7 +602,7 @@ public partial class MainViewModel : ViewModelBase
 
     private async Task<AssetDocumentViewModel?> OpenAssetDocument(List<WorkspaceItem> workspaceItems, bool replaceDock)
     {
-        var loadContainers = ConfigurationManager.Settings.LoadContainerPaths;
+        var loadContainers = _configSvc.Settings.LoadContainerPaths;
 
         AssetDocumentViewModel document;
         if (workspaceItems.Count == 1)
@@ -588,11 +615,9 @@ public partial class MainViewModel : ViewModelBase
             if (workspaceItem.Object is not AssetsFileInstance mainFileInst)
                 return null;
 
-            document = new AssetDocumentViewModel(Workspace, loadContainers)
-            {
-                Title = mainFileInst.name,
-                Id = mainFileInst.name
-            };
+            document = _vmFac.AssetDocument(Workspace, loadContainers);
+            document.Title = mainFileInst.name;
+            document.Id = mainFileInst.name;
 
             _lastLoadedFiles = [mainFileInst];
         }
@@ -610,10 +635,9 @@ public partial class MainViewModel : ViewModelBase
             if (assetsFileItems[0] is not AssetsFileInstance mainFileInst)
                 return null;
 
-            document = new AssetDocumentViewModel(Workspace, loadContainers)
-            {
-                Title = $"{mainFileInst.name} and {assetsFileItems.Count - 1} other files"
-            };
+            document = _vmFac.AssetDocument(Workspace, loadContainers);
+            document.Title = $"{mainFileInst.name} and {assetsFileItems.Count - 1} other files";
+            document.Id = mainFileInst.name;
 
             _lastLoadedFiles = assetsFileItems!;
         }
@@ -651,7 +675,6 @@ public partial class MainViewModel : ViewModelBase
 
     private async void ShowEditAssetDialog(AssetInst asset)
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
         var baseField = Workspace.GetBaseField(asset);
         if (baseField == null)
         {
@@ -660,7 +683,7 @@ public partial class MainViewModel : ViewModelBase
 
         var refMan = Workspace.Manager.GetRefTypeManager(asset.FileInstance);
         Workspace.CheckAndSetMonoTempGenerators(asset.FileInstance, asset);
-        var newData = await dialogService.ShowDialog(new EditDataViewModel(baseField, refMan));
+        var newData = await _dialogSvc.ShowDialog(_vmFac.EditData(baseField, refMan));
         if (newData != null)
         {
             asset.UpdateAssetDataAndRow(Workspace, newData);
@@ -712,6 +735,46 @@ public partial class MainViewModel : ViewModelBase
         Workspace.Close(wsItem);
     }
 
+    private async Task OnRequestOpenFileAndVisitAsset(RequestOpenFileAndVisitAssetMessage message)
+    {
+        AssetInst? FindAsset()
+        {
+            List<AssetsFileInstance> files;
+            lock (Workspace.Manager.Files)
+            {
+                files = Workspace.Manager.Files.ToList();
+            }
+
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var fullPath = Path.GetFullPath(message.FilePath);
+            foreach (var fileInst in files)
+            {
+                var filePath = Path.GetFullPath(fileInst.parentBundle?.path ?? fileInst.path);
+                if (fileInst.name == message.FileName && string.Equals(filePath, fullPath, comparison))
+                {
+                    return Workspace.GetAssetInst(fileInst, 0, message.PathId);
+                }
+            }
+
+            return null;
+        }
+
+        var asset = FindAsset();
+        if (asset is null)
+        {
+            await OpenFiles([message.FilePath]);
+            asset = FindAsset();
+        }
+
+        if (asset is null)
+        {
+            await _dialogSvc.ShowMessageBox("Error", $"Couldn't find asset {message.PathId} in {message.FileName} after opening it.");
+            return;
+        }
+
+        await OnRequestVisitAsset(this, new RequestVisitAssetMessage(asset));
+    }
+
     private async Task OnRequestVisitAsset(object recipient, RequestVisitAssetMessage message)
     {
         var asset = message.Value;
@@ -759,7 +822,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         // give up
-        await MessageBoxUtil.ShowDialog("Error", "Couldn't find asset document to show this asset in.");
+        await _dialogSvc.ShowMessageBox("Error", "Couldn't find asset document to show this asset in.");
         return;
 
     finish:
@@ -783,7 +846,7 @@ public partial class MainViewModel : ViewModelBase
         if (Workspace.Manager.ClassDatabase is null)
         {
             var anySerializedItems = false;
-            foreach (var rootItem in Workspace.RootItems)
+            foreach (var rootItem in Workspace.RootItemsSnapshot)
             {
                 if (rootItem.ObjectType == WorkspaceItemType.AssetsFile)
                 {
@@ -810,8 +873,7 @@ public partial class MainViewModel : ViewModelBase
 
             if (anySerializedItems)
             {
-                var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-                var version = await dialogService.ShowDialog(new VersionSelectViewModel());
+                var version = await _dialogSvc.ShowDialog(new VersionSelectViewModel());
                 if (version is not null)
                 {
                     Workspace.Manager.LoadClassDatabaseFromPackage(version);
@@ -828,7 +890,6 @@ public partial class MainViewModel : ViewModelBase
 
     public void ShowAssetInfoDialog()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
         var explorer = _factory.GetDockable<WorkspaceExplorerToolViewModel>("WorkspaceExplorer");
 
         if (explorer is null)
@@ -840,12 +901,12 @@ public partial class MainViewModel : ViewModelBase
         var wsItems = fileInsts
             .Select(Workspace.FindWorkspaceItemByInstance)
             .Where(i => i is not null) as IEnumerable<WorkspaceItem>;
-        dialogService.Show(new AssetInfoViewModel(Workspace, wsItems));
+
+        _dialogSvc.Show(_vmFac.AssetInfo(Workspace, wsItems));
     }
 
     public void ShowSearchBytesDialog()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
         var explorer = _factory.GetDockable<WorkspaceExplorerToolViewModel>("WorkspaceExplorer");
 
         if (explorer is null)
@@ -854,7 +915,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         var fileInsts = GetSelectedDocFileInsts();
-        dialogService.Show(new AssetDataSearchViewModel(Workspace, fileInsts));
+        _dialogSvc.Show(_vmFac.AssetDataSearch(Workspace, fileInsts));
     }
 
     public async void BuildCabMap()
@@ -878,24 +939,11 @@ public partial class MainViewModel : ViewModelBase
         }
 
         var scanDirResult = scanDirResults[0];
-        var cabMapFile = new CabMapFile();
-        cabMapFile.Scan(scanDirResult, out var duplicateFiles);
-
-        if (duplicateFiles.Count > 0)
-        {
-            var fullErrorSb = new StringBuilder();
-            fullErrorSb.AppendLine("Duplicate files skipped:");
-            foreach (var duplicateFileInfo in duplicateFiles)
-            {
-                fullErrorSb.AppendLine($"Tried to scan {duplicateFileInfo.Item1} from {duplicateFileInfo.Item2} but it was already encountered.");
-            }
-        }
 
         var assemblyPath = Path.GetDirectoryName(typeof(MainViewModel).Assembly.Location)!;
         var cabMapsPath = Path.Combine(assemblyPath, "cabmaps");
-        var cabMapsPathLoc = await storageProvider.TryGetFolderFromPathAsync(cabMapsPath);
         Directory.CreateDirectory(cabMapsPath);
-
+        var cabMapsPathLoc = await storageProvider.TryGetFolderFromPathAsync(cabMapsPath);
         var saveMapPickResult = await storageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save CAB map",
@@ -908,16 +956,60 @@ public partial class MainViewModel : ViewModelBase
             SuggestedFileName = "cabmap.ucm",
         });
 
+        // the output path is chosen up front so a long scan isn't thrown away by a cancelled dialog
         var saveMapResult = FileDialogUtils.GetSaveFileDialogFile(saveMapPickResult);
         if (saveMapResult == null)
         {
             return;
         }
 
-        using var writer = new AssetsFileWriter(saveMapResult);
-        cabMapFile.Write(writer);
+        ProgressSvc.Clear();
+        ProgressSvc.SetText("Scanning for CAB map...");
+
+        var cabMapFile = new CabMapFile();
+        var scanResult = await Task.Run(() =>
+        {
+            try
+            {
+                Workspace.ModifyMutex.Wait();
+
+                var result = cabMapFile.Scan(scanDirResult, ProgressSvc);
+
+                using var writer = new AssetsFileWriter(saveMapResult);
+                cabMapFile.Write(writer);
+                return result;
+            }
+            finally
+            {
+                Workspace.ModifyMutex.Release();
+            }
+        });
 
         Workspace.CabMap = cabMapFile;
+
+        if (scanResult is not null && (scanResult.DuplicateFiles.Count > 0 || scanResult.FailedFiles.Count > 0))
+        {
+            var fullErrorSb = new StringBuilder();
+            if (scanResult.DuplicateFiles.Count > 0)
+            {
+                fullErrorSb.AppendLine("Duplicate files skipped:");
+                foreach (var (key, filePath) in scanResult.DuplicateFiles)
+                {
+                    fullErrorSb.AppendLine($"- Tried to scan {key} from {filePath} but it was already seen.");
+                }
+            }
+
+            if (scanResult.FailedFiles.Count > 0)
+            {
+                fullErrorSb.AppendLine("Files that failed to scan:");
+                foreach (var filePath in scanResult.FailedFiles)
+                {
+                    fullErrorSb.AppendLine($"- Failed while reading {filePath}.");
+                }
+            }
+
+            await _dialogSvc.ShowMessageBox("Some files weren't added to the CAB map", fullErrorSb.ToString().TrimEnd('\r', '\n'));
+        }
     }
 
     public async void LoadCabMap()
@@ -959,7 +1051,6 @@ public partial class MainViewModel : ViewModelBase
 
     public void ShowOptionsDialog()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-        dialogService.Show(new SettingsViewModel());
+        _dialogSvc.Show(_vmFac.Settings());
     }
 }

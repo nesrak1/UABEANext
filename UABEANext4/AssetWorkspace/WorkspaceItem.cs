@@ -59,7 +59,7 @@ public class WorkspaceItem : INotifyPropertyChanged
                 child = new WorkspaceItem(dirInf.Name, dirInf, loadOrder, type);
             }
 
-            workspace.AddChildItemThreadSafe(child, this, dirInf.Name);
+            workspace.AddChildItem(child, this);
         }
     }
 

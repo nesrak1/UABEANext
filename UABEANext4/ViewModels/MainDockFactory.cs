@@ -7,8 +7,9 @@ using Dock.Model.Mvvm.Controls;
 using System;
 using System.Collections.Generic;
 using UABEANext4.AssetWorkspace;
+using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Logic.Documents;
-using UABEANext4.ViewModels.Documents;
 using UABEANext4.ViewModels.Tools;
 
 namespace UABEANext4.ViewModels;
@@ -27,26 +28,32 @@ internal class MainDockFactory : Factory
 
     private Workspace _workspace;
 
+    private ViewModelFactory _vmFac;
+
     public MainDockFactory()
     {
-        _workspace = new();
-        DocMan = new();
+        _vmFac = null!;
+
+        _workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
+        DocMan = new DocumentManager();
     }
 
-    public MainDockFactory(Workspace workspace)
+    public MainDockFactory(Workspace workspace, ViewModelFactory vmFac)
     {
+        _vmFac = vmFac;
+
         _workspace = workspace;
-        DocMan = new();
+        DocMan = new DocumentManager();
     }
 
     public override IRootDock CreateLayout()
     {
-        _workspaceExplorerTool = new WorkspaceExplorerToolViewModel(_workspace);
-        _inspectorToolViewModel = new InspectorToolViewModel(_workspace);
-        _previewerToolViewModel = new PreviewerToolViewModel(_workspace);
-        _hierarchyToolViewModel = new HierarchyToolViewModel(_workspace);
+        _workspaceExplorerTool = _vmFac.WorkspaceExplorerTool(_workspace);
+        _inspectorToolViewModel = _vmFac.InspectorTool(_workspace);
+        _previewerToolViewModel = _vmFac.PreviewerTool(_workspace);
+        _hierarchyToolViewModel = _vmFac.HierarchyTool(_workspace);
 
-        var assetDocumentDock = new BlankDocumentViewModel();
+        var assetDocumentDock = _vmFac.BlankDocument();
         var documentDock = _fileDocumentDock = new DocumentDock
         {
             ActiveDockable = assetDocumentDock,
@@ -119,7 +126,7 @@ internal class MainDockFactory : Factory
     {
         if (_fileDocumentDock is not null)
         {
-            var newDoc = new BlankDocumentViewModel();
+            var newDoc = _vmFac.BlankDocument();
             AddDockable(_fileDocumentDock, newDoc);
             SetActiveDockable(newDoc);
 

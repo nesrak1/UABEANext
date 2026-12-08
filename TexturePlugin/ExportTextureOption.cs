@@ -6,7 +6,6 @@ using System.Text;
 using TexturePlugin.Helpers;
 using TexturePlugin.ViewModels;
 using UABEANext4.AssetWorkspace;
-using UABEANext4.Logic.Configuration;
 using UABEANext4.Plugins;
 using UABEANext4.Util;
 
@@ -72,7 +71,7 @@ public class ExportTextureOption : IUavPluginOption
         StringBuilder errorBuilder = new StringBuilder();
         int emptyTextureCount = 0;
 
-        bool exportJustNames = ConfigurationManager.Settings.ExportImportJustNames;
+        bool exportJustNames = workspace.ConfigSettings.ExportImportJustNames;
         foreach (AssetInst asset in selection)
         {
             var errorAssetName = $"{Path.GetFileName(asset.FileInstance.path)}/{asset.PathId}";
@@ -115,7 +114,7 @@ public class ExportTextureOption : IUavPluginOption
             {
                 // need to do crop processing, use TextureLoader
 
-                bool fullCrop = ConfigurationManager.Settings.FullCropSprites;
+                bool fullCrop = workspace.ConfigSettings.FullCropSprites;
                 byte[]? decTextureData = texLoader.GetSpriteRawBytes(workspace, asset, fullCrop, out var _, out var width, out var height);
                 if (decTextureData == null)
                 {
@@ -184,7 +183,7 @@ public class ExportTextureOption : IUavPluginOption
         }
 
         string assetName = PathUtils.ReplaceInvalidPathChars(asset.AssetName ?? "Texture2D");
-        var filePath = await ShowImageSaveFileDialog(funcs, asset, assetName);
+        var filePath = await ShowImageSaveFileDialog(workspace, funcs, asset, assetName);
         if (filePath == null)
         {
             return false;
@@ -206,10 +205,10 @@ public class ExportTextureOption : IUavPluginOption
 
     private async Task<bool> SingleExportTextureSprite(Workspace workspace, IUavPluginFunctions funcs, AssetInst asset)
     {
-        bool fullCrop = ConfigurationManager.Settings.FullCropSprites;
+        bool fullCrop = workspace.ConfigSettings.FullCropSprites;
 
         string assetName = PathUtils.ReplaceInvalidPathChars(asset.AssetName ?? "Sprite");
-        var filePath = await ShowImageSaveFileDialog(funcs, asset, assetName);
+        var filePath = await ShowImageSaveFileDialog(workspace, funcs, asset, assetName);
         if (filePath == null)
         {
             return false;
@@ -242,9 +241,9 @@ public class ExportTextureOption : IUavPluginOption
         return true;
     }
 
-    private static Task<string?> ShowImageSaveFileDialog(IUavPluginFunctions funcs, AssetInst asset, string assetName)
+    private static Task<string?> ShowImageSaveFileDialog(Workspace workspace, IUavPluginFunctions funcs, AssetInst asset, string assetName)
     {
-        bool exportJustNames = ConfigurationManager.Settings.ExportImportJustNames;
+        bool exportJustNames = workspace.ConfigSettings.ExportImportJustNames;
         return funcs.ShowSaveFileDialog(new FilePickerSaveOptions()
         {
             Title = "Save texture",

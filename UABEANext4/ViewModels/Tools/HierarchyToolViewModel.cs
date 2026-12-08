@@ -12,6 +12,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
+using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Logic.Hierarchy;
 
 namespace UABEANext4.ViewModels.Tools;
@@ -41,7 +43,7 @@ public partial class HierarchyToolViewModel : Tool
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public HierarchyToolViewModel()
     {
-        Workspace = new();
+        Workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
 
         Id = TOOL_TITLE.Replace(" ", "");
         Title = TOOL_TITLE;
@@ -240,7 +242,7 @@ public partial class HierarchyToolViewModel : Tool
             }
             else
             {
-                // notify user when we fail?
+                // todo: notify user when we fail?
             }
         }
 

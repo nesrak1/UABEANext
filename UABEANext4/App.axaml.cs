@@ -2,12 +2,12 @@
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using CommunityToolkit.Mvvm.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection;
-using System;
+using Avalonia.Threading;
 using UABEANext4.Logic.Configuration;
-using UABEANext4.Services;
-using UABEANext4.ViewModels;
+using UABEANext4.Logic.Dialogs;
+using UABEANext4.Logic.Progress;
+using UABEANext4.Logic.Schedulers;
+using UABEANext4.Plugins;
 using UABEANext4.Views;
 
 namespace UABEANext4;
@@ -26,42 +26,42 @@ public partial class App : Application
         //BindingPlugins.DataValidators.RemoveAt(0);
 
         Window? mainWindow = null;
+        Control? mainControl = null;
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            mainWindow = desktop.MainWindow = new MainWindow
-            {
-                DataContext = new MainViewModel()
-            };
+            mainWindow = desktop.MainWindow = new MainWindow();
         }
         else if (ApplicationLifetime is ISingleViewApplicationLifetime singleViewPlatform)
         {
-            singleViewPlatform.MainView = new MainView
-            {
-                DataContext = new MainViewModel()
-            };
+            mainControl = singleViewPlatform.MainView = new MainView();
         }
 
-        var provider = ConfigureServices(mainWindow);
-        Ioc.Default.ConfigureServices(provider);
+        var vmFac = BuildVmFactory(mainWindow);
 
-        // do literally anything with configman so
-        // it loads and runs the constructor
-        if (!ConfigurationManager.IsInitialized)
-            throw new Exception("Expected config man to initialize");
+        if (mainWindow is not null)
+            mainWindow.DataContext = vmFac.Main();
+        else if (mainControl is not null)
+            mainControl.DataContext = vmFac.Main();
 
         base.OnFrameworkInitializationCompleted();
     }
 
-    private IServiceProvider ConfigureServices(Window? mainWindow)
+    private ViewModelFactory BuildVmFactory(Window? mainWindow)
     {
-        var services = new ServiceCollection();
-
         var viewLocator = new ViewLocator();
-        if (mainWindow != null)
-            services.AddSingleton<IDialogService>(new DialogService(mainWindow, viewLocator));
-        else
-            services.AddSingleton<IDialogService, DummyDialogService>();
 
-        return services.BuildServiceProvider();
+        IDialogService dialogSvc = mainWindow is not null
+            ? new DialogService(mainWindow, viewLocator)
+            : new DummyDialogService();
+
+        var pluginFuncs = new UavPluginFunctions(dialogSvc);
+
+        var progressSvc = new ProgressService();
+
+        var configSvc = new ConfigurationService();
+
+        var bgScheduler = new AvaloniaDispatcherScheduler(DispatcherPriority.Background);
+
+        return new ViewModelFactory(dialogSvc, pluginFuncs, progressSvc, configSvc, bgScheduler);
     }
 }

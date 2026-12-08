@@ -2,38 +2,51 @@
 using AssetsTools.NET.Cpp2IL;
 using AssetsTools.NET.Extra;
 using CommunityToolkit.Mvvm.ComponentModel;
+using DynamicData;
+using DynamicData.Binding;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
+using System.Reactive.Concurrency;
+using System.Reactive.Linq;
 using System.Threading;
 using UABEANext4.Logic.CabMap;
 using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Plugins;
 using UABEANext4.Util;
 
 namespace UABEANext4.AssetWorkspace;
 
-public partial class Workspace : ObservableObject
+public partial class Workspace : ObservableObject, IDisposable
 {
+    private const string StrippedVersion = "0.0.0";
+    private const string DefaultClassdataName = "classdata.tpk";
+
     public AssetsManager Manager { get; } = new AssetsManager();
     public PluginLoader Plugins { get; } = new PluginLoader();
     public AssetNamer Namer { get; }
+    public ConfigurationValues ConfigSettings { get; }
 
-    public Mutex ModifyMutex { get; } = new Mutex();
+    public SemaphoreSlim ModifyMutex { get; } = new SemaphoreSlim(1, 1);
 
     public CabMapFile? CabMap { get; set; } = null;
 
-    // this should be its own class
-    [ObservableProperty]
-    public float _progressValue = 0f;
-    [ObservableProperty]
-    public string _progressText = "";
+    private readonly SourceCache<WorkspaceItem, string> _items = new(item => item.Name);
+    private readonly ReadOnlyObservableCollection<WorkspaceItem> _rootItems;
+    private readonly IDisposable _rootItemsSubscription;
 
-    public ObservableCollection<WorkspaceItem> RootItems { get; } = [];
-    public Dictionary<string, WorkspaceItem> ItemLookup { get; } = [];
-    private SynchronizationContext? FileSyncContext { get; } = SynchronizationContext.Current;
+    // binded to by the gui and updates every 100ms from _items
+    public ReadOnlyObservableCollection<WorkspaceItem> RootItems => _rootItems;
+    // available for logic to see RootItems without a delay
+    public IReadOnlyList<WorkspaceItem> RootItemsSnapshot =>
+        _items.Items.Where(i => i.Parent is null).OrderBy(i => i.LoadIndex).ToList();
+
+    //public ObservableCollection<WorkspaceItem> RootItems { get; } = [];
+    //public ConcurrentDictionary<string, WorkspaceItem> ItemLookup { get; } = [];
 
     // items modified and unsaved
     public HashSet<WorkspaceItem> UnsavedItems { get; } = [];
@@ -51,9 +64,18 @@ public partial class Workspace : ObservableObject
 
     private bool _setMonoTempGeneratorsYet;
 
-    public Workspace()
+    private readonly IDialogService _dialogSvc;
+
+    public Workspace(IDialogService dialogSvc, ConfigurationValues config, IScheduler? bgScheduler = null)
     {
-        string classDataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "classdata.tpk");
+        _dialogSvc = dialogSvc;
+        ConfigSettings = config;
+
+        var fixedScheduler = bgScheduler is not null
+            ? bgScheduler
+            : ImmediateScheduler.Instance;
+
+        string classDataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, DefaultClassdataName);
         if (File.Exists(classDataPath))
             Manager.LoadClassPackage(classDataPath);
 
@@ -65,6 +87,21 @@ public partial class Workspace : ObservableObject
         Manager.UseQuickLookup = true;
 
         Namer = new AssetNamer(this);
+
+        _rootItemsSubscription = _items.Connect()
+            .Filter(item => item.Parent is null)
+            .Buffer(TimeSpan.FromMilliseconds(100))
+            .FlattenBufferResult()
+            .ObserveOn(fixedScheduler)
+            .SortAndBind(
+                out _rootItems,
+                SortExpressionComparer<WorkspaceItem>.Ascending(item => item.LoadIndex),
+                new SortAndBindOptions
+                {
+                    ResetThreshold = int.MaxValue,
+                    UseBinarySearch = true
+                })
+            .Subscribe();
     }
 
     public WorkspaceItem? LoadAnyFile(Stream stream, int loadOrder = -1, string path = "")
@@ -93,6 +130,69 @@ public partial class Workspace : ObservableObject
         return null;
     }
 
+    public bool TryGetItem(string name, [NotNullWhen(true)] out WorkspaceItem? item)
+    {
+        var lookup = _items.Lookup(name);
+        item = lookup.HasValue ? lookup.Value : null;
+        return lookup.HasValue;
+    }
+
+    private void ThrowIfManagerDuplicateBadBundle(BundleFileInstance bunInst, string dirInfKey)
+    {
+        // the manager may have files that the workspace doesn't have loaded
+        // if the file was loaded directly into the manager. let's make sure
+        // we're talking about the same file, otherwise it's also bad.
+        if (Manager.FileLookup.TryGetValue(dirInfKey, out var managerFile))
+        {
+            var managerFileBundle = managerFile.parentBundle;
+            if (managerFileBundle is null)
+            {
+                // we're trying to load a file from a bundle but apparently
+                // this file isn't attached to a bundle. bad.
+                throw new DuplicateWorkspaceFileException(dirInfKey, bunInst.path);
+            }
+            else
+            {
+                // if we're to this point, both this bundle and the one we just
+                // "loaded" should have the same path. ditto for the assets file.
+                if (Path.GetFullPath(managerFileBundle.path) != Path.GetFullPath(bunInst.path))
+                {
+                    throw new DuplicateWorkspaceFileException(dirInfKey, bunInst.path);
+                }
+
+                // at this point we've confirmed they're from the same bundle.
+                // LoadAssetsFromBundle should handle the duplicate gracefully.
+            }
+        }
+    }
+
+    private void ThrowIfManagerDuplicateBadAssetsFile(Stream stream, string fileKey)
+    {
+        // this is not as possible as the bundle variant so we'll do our best.
+        // this whole process is easy if the assets file is loaded from disk
+        // since we can compare their paths. otherwise, we have to go purely
+        // based on vibes.
+        if (Manager.FileLookup.TryGetValue(fileKey, out var managerFile))
+        {
+            if (managerFile.AssetsStream is FileStream managerStream && stream is FileStream refStream)
+            {
+                // good, we can compare paths
+                if (Path.GetFullPath(managerStream.Name) != Path.GetFullPath(refStream.Name))
+                {
+                    throw new DuplicateWorkspaceFileException(fileKey);
+                }
+            }
+            else
+            {
+                // oof, all we can do now is compare streams
+                if (managerFile.AssetsStream != stream)
+                {
+                    throw new DuplicateWorkspaceFileException(fileKey);
+                }
+            }
+        }
+    }
+
     public WorkspaceItem LoadBundle(Stream stream, int loadOrder = -1, string name = "")
     {
         // todo: don't always unpack to memory lol
@@ -117,10 +217,12 @@ public partial class Workspace : ObservableObject
             foreach (var dirInf in dirInfs)
             {
                 var dirInfKey = AssetsManager.GetFileLookupKey(dirInf.Name);
-                if (Manager.FileLookup.ContainsKey(dirInfKey) || _workingKeys.Contains(dirInfKey))
+                if (TryGetItem(dirInfKey, out _) || _workingKeys.Contains(dirInfKey))
                 {
                     throw new DuplicateWorkspaceFileException(dirInfKey, bunInst.path);
                 }
+
+                ThrowIfManagerDuplicateBadBundle(bunInst, dirInfKey);
 
                 ourWorkingKeys.Add(dirInfKey);
             }
@@ -138,7 +240,7 @@ public partial class Workspace : ObservableObject
             TryLoadClassDatabase(bunInst.file);
 
             item = new WorkspaceItem(this, bunInst, loadOrder);
-            AddRootItemThreadSafe(item, bunInst.name);
+            AddRootItem(item);
         }
         finally
         {
@@ -164,10 +266,12 @@ public partial class Workspace : ObservableObject
 
         lock (_workingKeys)
         {
-            if (Manager.FileLookup.ContainsKey(fileKey) || _workingKeys.Contains(fileKey))
+            if (TryGetItem(fileKey, out _) || _workingKeys.Contains(fileKey))
             {
                 throw new DuplicateWorkspaceFileException(fileVirtualPath);
             }
+
+            ThrowIfManagerDuplicateBadAssetsFile(stream, fileKey);
 
             // no exception, so we're free to lock in this file
             _workingKeys.Add(fileKey);
@@ -191,7 +295,7 @@ public partial class Workspace : ObservableObject
             FixupAssetsFile(fileInst);
 
             item = new WorkspaceItem(fileInst, loadOrder);
-            AddRootItemThreadSafe(item, fileInst.name);
+            AddRootItem(item);
         }
         finally
         {
@@ -223,7 +327,7 @@ public partial class Workspace : ObservableObject
         {
             var assetInsts = new RangeObservableCollection<AssetFileInfo>();
             var tmp = new List<AssetFileInfo>();
-            var maxNameLen = ConfigurationManager.Settings.ListingNameLength;
+            var maxNameLen = ConfigSettings.ListingNameLength;
             foreach (var info in fileInst.file.AssetInfos)
             {
                 var asset = new AssetInst(fileInst, info);
@@ -242,7 +346,7 @@ public partial class Workspace : ObservableObject
         if (Manager.ClassDatabase == null)
         {
             var fileVersion = file.Header.EngineVersion;
-            if (fileVersion != "0.0.0")
+            if (fileVersion != StrippedVersion)
             {
                 Manager.LoadClassDatabaseFromPackage(fileVersion);
             }
@@ -255,7 +359,7 @@ public partial class Workspace : ObservableObject
         {
             var metadata = file.Metadata;
             var fileVersion = metadata.UnityVersion;
-            if (fileVersion != "0.0.0")
+            if (fileVersion != StrippedVersion)
             {
                 Manager.LoadClassDatabaseFromPackage(fileVersion);
             }
@@ -270,57 +374,22 @@ public partial class Workspace : ObservableObject
         }
 
         WorkspaceItem item = new WorkspaceItem(name, stream, loadOrder, WorkspaceItemType.ResourceFile);
-        AddRootItemThreadSafe(item, name);
+        AddRootItem(item);
 
         return item;
     }
 
-    internal void AddRootItemThreadSafe(WorkspaceItem item, string itemName)
+    internal void AddRootItem(WorkspaceItem item)
     {
-        FileSyncContext?.Post(_ =>
-        {
-            if (item.LoadIndex != -1)
-            {
-                int pos = RootItems.BinarySearch(item, (i, j) => i.LoadIndex.CompareTo(j.LoadIndex));
-                if (pos < 0)
-                {
-                    RootItems.Insert(~pos, item);
-                }
-                else
-                {
-                    RootItems.Insert(pos, item);
-                }
-                ItemLookup[itemName] = item;
-                return;
-            }
-
-            RootItems.Add(item);
-            ItemLookup[itemName] = item;
-        }, null);
+        _items.AddOrUpdate(item);
     }
 
-    internal void AddChildItemThreadSafe(WorkspaceItem item, WorkspaceItem parent, string itemName)
+    internal void AddChildItem(WorkspaceItem item, WorkspaceItem parent)
     {
-        FileSyncContext?.Post(_ =>
-        {
-            // loadorder ignored here
-            parent.Children.Add(item);
-            item.Parent = parent;
-            ItemLookup[itemName] = item;
-        }, null);
-    }
-
-    public void SetProgressThreadSafe(float value, string text)
-    {
-        var roundedValue = (float)Math.Round(value * 20) / 20;
-        if (Math.Abs(roundedValue - ProgressValue) >= 0.05f || value == 0f || value == 1f)
-        {
-            FileSyncContext?.Post(_ =>
-            {
-                ProgressValue = value;
-                ProgressText = text;
-            }, null);
-        }
+        // loadorder ignored here
+        parent.Children.Add(item);
+        item.Parent = parent;
+        _items.AddOrUpdate(item);
     }
 
     // should be nullable
@@ -372,7 +441,7 @@ public partial class Workspace : ObservableObject
             bool managedExists = Directory.Exists(managedDir);
             bool il2cppExists = il2cppFiles.success;
 
-            if (managedExists && (!il2cppExists || ConfigurationManager.Settings.UseManagedOverIl2cpp))
+            if (managedExists && (!il2cppExists || ConfigSettings.UseManagedOverIl2cpp))
             {
                 bool hasDll = Directory.GetFiles(managedDir, "*.dll").Length > 0;
                 if (hasDll)
@@ -527,15 +596,17 @@ public partial class Workspace : ObservableObject
             Manager.UnloadAssetsFile(fileInst);
         }
 
-        RootItems.Remove(item);
-        ItemLookup.Remove(item.Name);
+        _items.Edit(ua =>
+        {
+            ua.Remove(item);
+            ua.Remove(item.Children);
+        });
         UnsavedItems.Remove(item);
         ModifiedItems.Remove(item);
 
         // we currently don't support more than one level of children
         foreach (var childItem in item.Children)
         {
-            ItemLookup.Remove(item.Name);
             UnsavedItems.Remove(childItem);
             ModifiedItems.Remove(childItem);
         }
@@ -555,8 +626,7 @@ public partial class Workspace : ObservableObject
         Manager.UnloadClassDatabase();
         Manager.MonoTempGenerator = null;
         _setMonoTempGeneratorsYet = false;
-        RootItems.Clear();
-        ItemLookup.Clear();
+        _items.Clear();
         UnsavedItems.Clear();
         ModifiedItems.Clear();
         CabMap = null;
@@ -579,8 +649,9 @@ public partial class Workspace : ObservableObject
             wsItem.Name = newName;
             wsItem.Update(nameof(wsItem.Name));
             Dirty(wsItem);
-            ItemLookup.Remove(oldName);
-            ItemLookup[newName] = wsItem;
+
+            _items.RemoveKey(oldName);
+            _items.AddOrUpdate(wsItem);
         }
     }
 
@@ -589,7 +660,7 @@ public partial class Workspace : ObservableObject
         // todo: keying needs to be a generic method
         var key = fileInst.name;
 
-        if (ItemLookup.TryGetValue(key, out var wsItem))
+        if (TryGetItem(key, out var wsItem))
             return wsItem;
 
         // no match? try bfs searching starting at the root
@@ -604,7 +675,7 @@ public partial class Workspace : ObservableObject
         // todo: keying needs to be a generic method
         var key = bunInst.name;
 
-        if (ItemLookup.TryGetValue(key, out var wsItem))
+        if (TryGetItem(key, out var wsItem))
             return wsItem;
 
         return FindWorkspaceItemBfs(i =>
@@ -625,10 +696,18 @@ public partial class Workspace : ObservableObject
             if (current.Children != null)
             {
                 foreach (var child in current.Children)
+                {
                     searchQueue.Enqueue(child);
+                }
             }
         }
 
         return null;
+    }
+
+    public void Dispose()
+    {
+        _rootItemsSubscription.Dispose();
+        _items.Dispose();
     }
 }

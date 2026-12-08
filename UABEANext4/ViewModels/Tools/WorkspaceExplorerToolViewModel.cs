@@ -3,7 +3,6 @@ using AssetsTools.NET.Extra;
 using Avalonia.Collections;
 using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using Dock.Model.Mvvm.Controls;
@@ -14,7 +13,8 @@ using System.IO;
 using System.Linq;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
-using UABEANext4.Services;
+using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Util;
 using UABEANext4.ViewModels.Dialogs;
 using UABEANext4.ViewModels.Menu;
@@ -37,20 +37,27 @@ public partial class WorkspaceExplorerToolViewModel : Tool
     [ObservableProperty]
     private ObservableCollection<MenuOptionViewModel> _contextMenuItems = [];
 
+    private readonly IDialogService _dialogSvc;
+
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public WorkspaceExplorerToolViewModel()
     {
-        Workspace = new();
-        SelectedItems = new();
+        _dialogSvc = null!;
+
+        Workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
+        SelectedItems = [];
 
         Id = TOOL_TITLE.Replace(" ", "");
         Title = TOOL_TITLE;
     }
 
-    public WorkspaceExplorerToolViewModel(Workspace workspace)
+    public WorkspaceExplorerToolViewModel(Workspace workspace,
+        IDialogService dialogSvc)
     {
+        _dialogSvc = dialogSvc;
+
         Workspace = workspace;
-        SelectedItems = new();
+        SelectedItems = [];
 
         Id = TOOL_TITLE.Replace(" ", "");
         Title = TOOL_TITLE;
@@ -72,8 +79,7 @@ public partial class WorkspaceExplorerToolViewModel : Tool
             return;
         }
 
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-        var newName = await dialogService.ShowDialog(new RenameFileViewModel(wsItem.Name));
+        var newName = await _dialogSvc.ShowDialog(new RenameFileViewModel(wsItem.Name));
         if (newName == null)
         {
             return;
@@ -84,17 +90,17 @@ public partial class WorkspaceExplorerToolViewModel : Tool
 
     public async void EditBundleFiles()
     {
-        await MessageBoxUtil.ShowDialog("Not implemented", "Not implemented yet, come back later!");
+        await _dialogSvc.ShowMessageBox("Not implemented", "Not implemented yet, come back later!");
     }
 
     public async void AddRemoveFilesFromBundle()
     {
-        await MessageBoxUtil.ShowDialog("Not implemented", "Not implemented yet, come back later!");
+        await _dialogSvc.ShowMessageBox("Not implemented", "Not implemented yet, come back later!");
     }
 
     public async void ImportFilesIntoBundle()
     {
-        await MessageBoxUtil.ShowDialog("Not implemented", "Not implemented yet, come back later!");
+        await _dialogSvc.ShowMessageBox("Not implemented", "Not implemented yet, come back later!");
     }
 
     public async void ExportFilesFromBundle()
@@ -190,7 +196,7 @@ public partial class WorkspaceExplorerToolViewModel : Tool
     public void LoadAll()
     {
         var itemsToLoad = new List<WorkspaceItem>();
-        foreach (var rootItem in Workspace.RootItems)
+        foreach (var rootItem in Workspace.RootItemsSnapshot)
             GatherWorkspaceItemsRecursive(rootItem, itemsToLoad);
 
         SelectedItemsChanged(itemsToLoad);

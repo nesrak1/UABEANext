@@ -19,6 +19,9 @@ public class RequestVisitAssetMessage(AssetInst value)
 {
 }
 
+// for assets in files that aren't open yet. the file is opened first.
+public record RequestOpenFileAndVisitAssetMessage(string FilePath, string FileName, long PathId);
+
 public class RequestSceneViewMessage(AssetInst value)
     : ValueChangedMessage<AssetInst>(value)
 {

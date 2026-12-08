@@ -5,7 +5,6 @@ using Fmod5Sharp;
 using Fmod5Sharp.FmodTypes;
 using System.Text;
 using UABEANext4.AssetWorkspace;
-using UABEANext4.Logic.Configuration;
 using UABEANext4.Plugins;
 using UABEANext4.Util;
 
@@ -124,7 +123,7 @@ public class ExportAudioOption : IUavPluginOption
 
         string assetName = PathUtils.ReplaceInvalidPathChars(baseField["m_Name"].AsString);
         string extension = GetExtension(compressionFormat);
-        bool exportJustNames = ConfigurationManager.Settings.ExportImportJustNames;
+        bool exportJustNames = workspace.ConfigSettings.ExportImportJustNames;
         var filePath = await funcs.ShowSaveFileDialog(new FilePickerSaveOptions()
         {
             Title = "Save audioclip",

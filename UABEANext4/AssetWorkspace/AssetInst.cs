@@ -1,7 +1,6 @@
 ﻿using AssetsTools.NET;
 using AssetsTools.NET.Extra;
 using System.ComponentModel;
-using UABEANext4.Logic.Configuration;
 using UABEANext4.Util;
 
 namespace UABEANext4.AssetWorkspace;
@@ -51,13 +50,15 @@ public class AssetInst : AssetFileInfo, INotifyPropertyChanged
     {
         SetNewData(data);
 
-        var maxNameLen = ConfigurationManager.Settings.ListingNameLength;
+        var maxNameLen = workspace.ConfigSettings.ListingNameLength;
         AssetName = workspace.Namer.GetAssetName(this, true, maxNameLen);
 
         Update(nameof(DisplayName));
         Update(nameof(ByteSizeModified));
         Update(nameof(ModifiedString));
-        workspace.Dirty(workspace.ItemLookup[FileInstance.name]);
+
+        if (workspace.TryGetItem(FileInstance.name, out var wsItem))
+            workspace.Dirty(wsItem);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

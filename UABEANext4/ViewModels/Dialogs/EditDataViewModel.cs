@@ -7,8 +7,8 @@ using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using UABEANext4.Interfaces;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Logic.ImportExport;
-using UABEANext4.Util;
 
 namespace UABEANext4.ViewModels.Dialogs;
 
@@ -29,16 +29,24 @@ public partial class EditDataViewModel : ViewModelBase, IDialogAware<byte[]?>
 
     public event Action<byte[]?>? RequestClose;
 
+    private readonly IDialogService _dialogSvc;
+
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public EditDataViewModel()
     {
+        _dialogSvc = null!;
+
         _document = new TextDocument();
         _baseField = new AssetTypeValueField();
         _refMan = new RefTypeManager();
     }
 
-    public EditDataViewModel(AssetTypeValueField baseField, RefTypeManager refMan)
+    public EditDataViewModel(AssetTypeValueField baseField, RefTypeManager refMan,
+        IDialogService dialogSvc)
     {
+        _dialogSvc = dialogSvc;
+
+        _document = new TextDocument();
         _baseField = baseField;
         _refMan = refMan;
         _ = LoadDocumentAsync();
@@ -61,7 +69,7 @@ public partial class EditDataViewModel : ViewModelBase, IDialogAware<byte[]?>
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Error", "Failed to export asset: " + ex.Message);
+            await _dialogSvc.ShowMessageBox("Error", "Failed to export asset: " + ex.Message);
         }
         finally
         {
@@ -90,7 +98,7 @@ public partial class EditDataViewModel : ViewModelBase, IDialogAware<byte[]?>
 
             if (data == null)
             {
-                await MessageBoxUtil.ShowDialog("Compile Error", "Problem with import:\n" + error);
+                await _dialogSvc.ShowMessageBox("Compile Error", "Problem with import:\n" + error);
                 return;
             }
 
@@ -98,7 +106,7 @@ public partial class EditDataViewModel : ViewModelBase, IDialogAware<byte[]?>
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Error", "An unexpected error occurred: " + ex.Message);
+            await _dialogSvc.ShowMessageBox("Error", "An unexpected error occurred: " + ex.Message);
         }
         finally
         {

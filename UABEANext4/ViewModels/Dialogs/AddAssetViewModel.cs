@@ -10,7 +10,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Interfaces;
-using UABEANext4.Util;
+using UABEANext4.Logic.Dialogs;
 
 namespace UABEANext4.ViewModels.Dialogs;
 
@@ -45,8 +45,13 @@ public partial class AddAssetViewModel : ViewModelBaseValidator, IDialogAware<Ad
 
     public event Action<AddAssetResult?>? RequestClose;
 
-    public AddAssetViewModel(Workspace workspace, List<AssetsFileInstance> fileInsts)
+    private readonly IDialogService _dialogSvc;
+
+    public AddAssetViewModel(Workspace workspace, List<AssetsFileInstance> fileInsts,
+        IDialogService dialogSvc)
     {
+        _dialogSvc = dialogSvc;
+
         _workspace = workspace;
         _scriptLookup = new();
 
@@ -294,7 +299,7 @@ public partial class AddAssetViewModel : ViewModelBaseValidator, IDialogAware<Ad
 
     private async Task ShowInvalidOptionsBox()
     {
-        await MessageBoxUtil.ShowDialog("Error", "Invalid options provided.");
+        await _dialogSvc.ShowMessageBox("Error", "Invalid options provided.");
     }
 
     public void BtnCancel_Click()

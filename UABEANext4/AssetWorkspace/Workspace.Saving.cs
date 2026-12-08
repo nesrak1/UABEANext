@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Util;
 
 namespace UABEANext4.AssetWorkspace;
@@ -14,6 +15,11 @@ namespace UABEANext4.AssetWorkspace;
 // dialogs are allowed in this class (instead
 // of being handled in the view model they
 // were called from)
+// todo: the above message was really supposed
+// to be temporary but I got lazy. we should
+// be returning a record of saving results
+// (including error strings?) instead of tuple
+// + messageboxes like is being done now.
 public partial class Workspace
 {
     private static async Task<IStorageFile?> ShowSaveAsDialog(IStorageProvider storageProvider, string suggestedFileName)
@@ -173,14 +179,14 @@ public partial class Workspace
         }
         else
         {
-            await MessageBoxUtil.ShowDialog("Error saving", "Workspace item isn't using a FileStream");
+            await _dialogSvc.ShowMessageBox("Error saving", "Workspace item isn't using a FileStream");
             return (false, true);
         }
 
         // verify we can write to this file
         if (!TryOpenForWriting(origBundlePath, out var writeStream))
         {
-            await MessageBoxUtil.ShowDialog("Error saving", "Couldn't open stream for writing");
+            await _dialogSvc.ShowMessageBox("Error saving", "Couldn't open stream for writing");
             return (false, true);
         }
 
@@ -189,7 +195,7 @@ public partial class Workspace
         var tempWriteStreamPath = Path.Combine(dir, newName);
         if (!TryOpenForWriting(tempWriteStreamPath, out var tempWriteStream))
         {
-            await MessageBoxUtil.ShowDialog("Error saving", "Couldn't open temp file stream for writing");
+            await _dialogSvc.ShowMessageBox("Error saving", "Couldn't open temp file stream for writing");
             return (false, true);
         }
 
@@ -231,7 +237,7 @@ public partial class Workspace
             {
                 File.Delete(tempWriteStreamPath);
                 File.Delete(compTempPath);
-                await MessageBoxUtil.ShowDialog("Error saving", "Failed to compress bundle:\n" + ex);
+                await _dialogSvc.ShowMessageBox("Error saving", "Failed to compress bundle:\n" + ex);
                 return (false, true);
             }
 
@@ -273,7 +279,7 @@ public partial class Workspace
                             var afileObj = LoadAssetsFromBundle(bunInst, i);
                             if (afileObj.Object == null)
                             {
-                                await MessageBoxUtil.ShowDialog("Error saving", "Reopened file appears to be corrupt");
+                                await _dialogSvc.ShowMessageBox("Error saving", "Reopened file appears to be corrupt");
                                 continue;
                             }
 
@@ -306,7 +312,7 @@ public partial class Workspace
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Error saving", "Unknown error:\n" + ex);
+            await _dialogSvc.ShowMessageBox("Error saving", "Unknown error:\n" + ex);
             return (false, true);
         }
         return (true, false);
@@ -359,7 +365,7 @@ public partial class Workspace
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Error saving", "Unknown error:\n" + ex);
+            await _dialogSvc.ShowMessageBox("Error saving", "Unknown error:\n" + ex);
             return false;
         }
         return true;
@@ -391,7 +397,7 @@ public partial class Workspace
                 }
                 catch
                 {
-                    // put error here
+                    // todo: put error here
                     continue;
                 }
             }
@@ -410,7 +416,7 @@ public partial class Workspace
                 }
                 catch
                 {
-                    // put error here
+                    // todo: put error here
                     continue;
                 }
             }
@@ -434,7 +440,7 @@ public partial class Workspace
                 }
                 catch
                 {
-                    // put error here
+                    // todo: put error here
                     continue;
                 }
             }

@@ -1,9 +1,12 @@
 ﻿using AssetsTools.NET;
+using AssetsTools.NET.Extra;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
+using UABEANext4.Logic.Progress;
 using UABEANext4.Util;
 
 namespace UABEANext4.Logic.CabMap;
@@ -15,7 +18,7 @@ namespace UABEANext4.Logic.CabMap;
 public class CabMapFile
 {
     public string AbsoluteDataPath { get; set; } = string.Empty;
-    public List<string> StringTable = [];
+    public CabMapFileStringTable StringTable = new();
     public Dictionary<string, CabMapLookupEntry> FileToRelPath = [];
     public Dictionary<string, HashSet<int>> FileReferenceLookup = [];
 
@@ -24,8 +27,6 @@ public class CabMapFile
 
     private static int ReadVarInt(AssetsFileReader reader)
     {
-        var dbgPos = reader.Position;
-
         var firstByte = reader.ReadByte();
         var sizeField = firstByte & 3;
         var value = sizeField switch
@@ -50,8 +51,7 @@ public class CabMapFile
             writer.Write((byte)3);
             writer.Write(value);
         }
-
-        if (value <= 0x3f)
+        else if (value <= 0x3f)
         {
             writer.Write((byte)(value << 2));
         }
@@ -72,18 +72,6 @@ public class CabMapFile
         }
     }
 
-    private int GetOrAddString(string value)
-    {
-        var index = StringTable.IndexOf(value);
-        if (index == -1)
-        {
-            index = StringTable.Count;
-            StringTable.Add(value);
-        }
-
-        return index;
-    }
-
     private static byte[] Sha1File(string filePath)
     {
         try
@@ -100,17 +88,17 @@ public class CabMapFile
 
     private bool AddFileToLookup(
         string key, string dataPath, string filePath,
-        byte[] fileHash, List<(string, string)> duplicateFiles)
+        byte[] fileHash, List<CabMapFilePair> duplicateFiles)
     {
         if (FileToRelPath.ContainsKey(key))
         {
-            duplicateFiles.Add((key, filePath));
+            duplicateFiles.Add(new CabMapFilePair(key, filePath));
             return false;
         }
 
         var relPath = Path.GetRelativePath(dataPath, filePath);
         var relPathSplit = relPath.Split(Path.DirectorySeparatorChar);
-        var indexList = relPathSplit.Select(GetOrAddString).ToList();
+        var indexList = relPathSplit.Select(StringTable.GetOrAddString).ToList();
         FileToRelPath[key] = new CabMapLookupEntry(indexList, fileHash);
         return true;
     }
@@ -127,111 +115,186 @@ public class CabMapFile
         return newList;
     }
 
-    public void Scan(string directory, out List<(string, string)> duplicateFiles)
+    public static string GetBundleFileKeyPrefix(AssetBundleFile bundleFile, string bundleFilePath)
     {
-        duplicateFiles = [];
-        foreach (var filePath in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        // special case when the file is specifically data.unity3d:
+        // files inside are treated as if they were unpacked. in
+        // other words, they have no prefix.
+        var isDataUnity3d = Path.GetFileName(bundleFilePath) == "data.unity3d";
+        if (isDataUnity3d)
         {
-            using var reader = new AssetsFileReader(filePath);
-            var detectedType = FileTypeDetector.DetectFileType(reader, 0);
-            if (detectedType == DetectedFileType.AssetsFile)
+            return string.Empty;
+        }
+
+        // the prefix of any file in an archive is the first name of the serialized file
+        // for example, if the first file is CAB-laurel.sharedassets, the prefix for
+        // all files in the bundle - even for CAB-yanny - is archive:/CAB-laurel/...
+        string? archiveDirName = null;
+        foreach (var dirInfo in bundleFile.BlockAndDirInfo.DirectoryInfos)
+        {
+            if (dirInfo.IsSerialized)
             {
-                // if file hashing goes wrong, we probably can't
-                // read the file (permissions?). skip this one.
-                var fileHash = Sha1File(filePath);
-                if (fileHash.Length == 0)
+                archiveDirName = dirInfo.Name;
+                // unsure if unity internally strips the first file's .sharedAssets
+                // extension or if unity looks for the first non-sharedAssets
+                // serialized file, but either way it should be the same behavior
+                // assuming the base and sharedAssets files are ordered together.
+                if (archiveDirName.EndsWith(".sharedAssets"))
                 {
-                    continue;
+                    archiveDirName = archiveDirName[..^".sharedAssets".Length];
                 }
 
-                reader.Position = 0;
+                break;
+            }
+        }
 
-                var assetsFile = new AssetsFile();
-                assetsFile.Read(reader);
+        if (archiveDirName is null)
+        {
+            // we didn't find a serialized file. the caller should
+            // probably have checked if there were serialized files.
+            // we'll just return empty and let them deal with it.
+            return string.Empty;
+        }
 
-                // todo: handle Resources/ folder
-                var fileKey = Path.GetFileName(filePath);
-                AddFileToLookup(fileKey, directory, filePath, fileHash, duplicateFiles);
+        return "archive:/" + archiveDirName + "/";
+    }
 
-                var fileKeyStrIndex = GetOrAddString(fileKey);
-                var externals = assetsFile.Metadata.Externals;
-                foreach (var external in externals)
+    public static string GetFileKey(AssetsFileInstance fileInst)
+    {
+        if (fileInst.parentBundle is null)
+        {
+            return fileInst.name;
+        }
+
+        var bundleFile = fileInst.parentBundle.file;
+        return GetBundleFileKeyPrefix(bundleFile, fileInst.parentBundle.path) + fileInst.name;
+    }
+
+    public async Task<CabMapScanResult> Scan(string directory, ProgressService? progressSvc)
+    {
+        var duplicateFiles = new List<CabMapFilePair>();
+        var failedFiles = new List<string>();
+
+        var allFiles = Directory.GetFiles(directory, "*", SearchOption.AllDirectories);
+
+        ProgressScope? progress = null;
+        try
+        {
+            if (progressSvc is not null)
+                progress = await progressSvc.BeginAsync(allFiles.Length);
+
+            for (int i = 0; i < allFiles.Length; i++)
+            {
+                var filePath = allFiles[i];
+                progress?.Increment($"Scanning {Path.GetFileName(filePath)}...");
+
+                try
                 {
-                    var refList = GetFileReferenceList(external.PathName);
-                    refList.Add(fileKeyStrIndex);
+                    ScanFile(directory, filePath, duplicateFiles);
+                }
+                catch
+                {
+                    failedFiles.Add(filePath);
                 }
             }
-            else if (detectedType == DetectedFileType.BundleFile)
+
+            AbsoluteDataPath = directory;
+        }
+        finally
+        {
+            if (progress is not null)
             {
-                var fileHash = Sha1File(filePath);
-                if (fileHash.Length == 0)
+                progress.Complete("Done.");
+                progress.Dispose();
+            }
+        }
+
+
+        return new CabMapScanResult(duplicateFiles, failedFiles);
+    }
+
+    private void ScanFile(string directory, string filePath, List<CabMapFilePair> duplicateFiles)
+    {
+        using var reader = new AssetsFileReader(filePath);
+        var detectedType = FileTypeDetector.DetectFileType(reader, 0);
+        if (detectedType == DetectedFileType.AssetsFile)
+        {
+            // if file hashing goes wrong, we probably can't
+            // read the file (permissions?). skip this one.
+            var fileHash = Sha1File(filePath);
+            if (fileHash.Length == 0)
+            {
+                return;
+            }
+
+            reader.Position = 0;
+
+            var assetsFile = new AssetsFile();
+            assetsFile.Read(reader);
+
+            // todo: handle Resources/ folder
+            var fileKey = Path.GetFileName(filePath);
+            AddFileToLookup(fileKey, directory, filePath, fileHash, duplicateFiles);
+
+            var fileKeyStrIndex = StringTable.GetOrAddString(fileKey);
+            var externals = assetsFile.Metadata.Externals;
+            foreach (var external in externals)
+            {
+                var refList = GetFileReferenceList(external.PathName);
+                refList.Add(fileKeyStrIndex);
+            }
+        }
+        else if (detectedType == DetectedFileType.BundleFile)
+        {
+            var fileHash = Sha1File(filePath);
+            if (fileHash.Length == 0)
+            {
+                return;
+            }
+
+            reader.Position = 0;
+
+            var bundleFile = new AssetBundleFile();
+            bundleFile.Read(reader);
+
+            // unpack pesky lzma bundles
+            // todo: unpack large lzma bundles to temp directory?
+            if (bundleFile.DataIsCompressed)
+            {
+                bundleFile = BundleHelper.UnpackBundle(bundleFile, false);
+            }
+
+            var dirInfos = bundleFile.BlockAndDirInfo.DirectoryInfos;
+            if (!dirInfos.Any(info => info.IsSerialized))
+            {
+                return;
+            }
+
+            var archiveKeyPrefix = GetBundleFileKeyPrefix(bundleFile, filePath);
+            foreach (var dirInfo in dirInfos)
+            {
+                var key = archiveKeyPrefix + dirInfo.Name;
+                AddFileToLookup(key, directory, filePath, fileHash, duplicateFiles);
+
+                if (dirInfo.IsSerialized)
                 {
-                    continue;
-                }
+                    var assetsFileStream = new SegmentStream(
+                        bundleFile.DataReader.BaseStream, dirInfo.Offset, dirInfo.DecompressedSize
+                    );
 
-                reader.Position = 0;
+                    var assetsFile = new AssetsFile();
+                    assetsFile.Read(assetsFileStream);
 
-                var bundleFile = new AssetBundleFile();
-                bundleFile.Read(reader);
-
-                var dirInfos = bundleFile.BlockAndDirInfo.DirectoryInfos;
-
-                // the "directory" of an archive is the first serialized file
-                string? archiveDirName = null;
-                foreach (var dirInfo in dirInfos)
-                {
-                    if (dirInfo.IsSerialized)
+                    var fileKeyStrIndex = StringTable.GetOrAddString(key);
+                    var externals = assetsFile.Metadata.Externals;
+                    foreach (var external in externals)
                     {
-                        archiveDirName = dirInfo.Name;
-                        // unsure if unity internally strips the first file's .sharedAssets
-                        // extension or if unity looks for the first non-sharedAssets
-                        // serialized file, but either way it should be the same behavior
-                        // assuming the base and sharedAssets files are ordered together
-                        if (archiveDirName.EndsWith(".sharedAssets"))
-                        {
-                            archiveDirName = archiveDirName[..^".sharedAssets".Length];
-                        }
-
-                        break;
-                    }
-                }
-
-                if (archiveDirName is null)
-                {
-                    // shouldn't happen unless this is a typetree bundle,
-                    // in which case skipping is totally okay
-                    continue;
-                }
-
-                var isDataUnity3d = Path.GetFileName(filePath) == "data.unity3d";
-                var archiveKeyPrefix = isDataUnity3d ? string.Empty : "archive:/" + archiveDirName + "/";
-                foreach (var dirInfo in dirInfos)
-                {
-                    var key = archiveKeyPrefix + dirInfo.Name;
-                    AddFileToLookup(key, directory, filePath, fileHash, duplicateFiles);
-
-                    if (dirInfo.IsSerialized)
-                    {
-                        var assetsFileStream = new SegmentStream(
-                            bundleFile.DataReader.BaseStream, dirInfo.Offset, dirInfo.DecompressedSize
-                        );
-
-                        var assetsFile = new AssetsFile();
-                        assetsFile.Read(assetsFileStream);
-
-                        var fileKeyStrIndex = GetOrAddString(key);
-                        var externals = assetsFile.Metadata.Externals;
-                        foreach (var external in externals)
-                        {
-                            var refList = GetFileReferenceList(external.PathName);
-                            refList.Add(fileKeyStrIndex);
-                        }
+                        var refList = GetFileReferenceList(external.PathName);
+                        refList.Add(fileKeyStrIndex);
                     }
                 }
             }
         }
-
-        AbsoluteDataPath = directory;
     }
 
     public void Read(AssetsFileReader reader)
@@ -240,19 +303,25 @@ public class CabMapFile
 
         var magic = reader.ReadUInt32();
         if (magic != Magic)
+        {
             return;
+        }
 
         var version = reader.ReadInt32();
         if (version > LatestVersion)
+        {
             return;
+        }
 
         reader.Position += sizeof(long); // absoluteDataPathOffset
+
+        StringTable.Clear();
 
         var stringTableEntryCount = ReadVarInt(reader);
         for (int i = 0; i < stringTableEntryCount; i++)
         {
             var entryLength = ReadVarInt(reader);
-            StringTable.Add(reader.ReadStringLength(entryLength));
+            StringTable.GetOrAddString(reader.ReadStringLength(entryLength));
         }
 
         var fileCount = ReadVarInt(reader);
@@ -304,11 +373,11 @@ public class CabMapFile
         // add keys to string table if they haven't already been added
         foreach (var entry in FileToRelPath)
         {
-            _ = GetOrAddString(entry.Key);
+            _ = StringTable.GetOrAddString(entry.Key);
         }
         foreach (var entry in FileReferenceLookup)
         {
-            _ = GetOrAddString(entry.Key);
+            _ = StringTable.GetOrAddString(entry.Key);
         }
 
         WriteVarInt(writer, StringTable.Count);
@@ -321,7 +390,7 @@ public class CabMapFile
         WriteVarInt(writer, FileToRelPath.Count);
         foreach (var entry in FileToRelPath)
         {
-            WriteVarInt(writer, GetOrAddString(entry.Key));
+            WriteVarInt(writer, StringTable.GetOrAddString(entry.Key));
 
             var pathIndices = entry.Value.PathIndices;
             WriteVarInt(writer, pathIndices.Count);
@@ -338,7 +407,7 @@ public class CabMapFile
         WriteVarInt(writer, FileReferenceLookup.Count);
         foreach (var entry in FileReferenceLookup)
         {
-            WriteVarInt(writer, GetOrAddString(entry.Key));
+            WriteVarInt(writer, StringTable.GetOrAddString(entry.Key));
 
             WriteVarInt(writer, entry.Value.Count);
             foreach (var indexEntry in entry.Value)
@@ -365,7 +434,7 @@ public class CabMapFile
             return false;
         }
 
-        relPath = string.Join(',', pathIndices.PathIndices.Select(idx => StringTable[idx]));
+        relPath = Path.Combine(pathIndices.PathIndices.Select(idx => StringTable[idx]).ToArray());
         return true;
     }
 
@@ -380,6 +449,22 @@ public class CabMapFile
         fullPath = Path.Combine(AbsoluteDataPath, relPath);
         return true;
     }
+
+    public List<string> GetReferencingFileKeys(string fileKey)
+    {
+        if (!FileReferenceLookup.TryGetValue(fileKey, out var indexList))
+        {
+            return [];
+        }
+
+        return indexList.Select(idx => StringTable[idx]).ToList();
+    }
 }
+
+public readonly record struct CabMapFilePair(string Key, string SourceFile);
+
+public readonly record struct CabMapProgress(float ProgressValue, string SourceFile);
+
+public record CabMapScanResult(List<CabMapFilePair> DuplicateFiles, List<string> FailedFiles);
 
 public record CabMapLookupEntry(List<int> PathIndices, byte[] FileHash);

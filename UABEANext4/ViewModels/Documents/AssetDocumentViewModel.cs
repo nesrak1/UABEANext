@@ -5,7 +5,6 @@ using Avalonia.Collections;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
 using Dock.Model.Mvvm.Controls;
@@ -24,9 +23,9 @@ using System.Threading.Tasks;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
 using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Logic.ImportExport;
 using UABEANext4.Plugins;
-using UABEANext4.Services;
 using UABEANext4.Util;
 using UABEANext4.ViewModels.Dialogs;
 using UABEANext4.ViewModels.Menu;
@@ -76,10 +75,18 @@ public partial class AssetDocumentViewModel : Document
     private IDisposable? _disposableLastList;
     private CancellationTokenSource? _loadCtSrc;
 
+    private readonly ViewModelFactory _vmFac;
+    private readonly IDialogService _dialogSvc;
+    private readonly IUavPluginFunctions _pluginFuncs;
+
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public AssetDocumentViewModel()
     {
-        Workspace = new();
+        _vmFac = null!;
+        _dialogSvc = null!;
+        _pluginFuncs = null!;
+
+        Workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
         LoadContainers = false;
 
         ClassIdToString = Enum
@@ -95,8 +102,13 @@ public partial class AssetDocumentViewModel : Document
         }, 300);
     }
 
-    public AssetDocumentViewModel(Workspace workspace, bool loadContainers)
+    public AssetDocumentViewModel(Workspace workspace, bool loadContainers,
+        ViewModelFactory vmFac, IDialogService dialogSvc, IUavPluginFunctions pluginFuncs)
     {
+        _vmFac = vmFac;
+        _dialogSvc = dialogSvc;
+        _pluginFuncs = pluginFuncs;
+
         Workspace = workspace;
         LoadContainers = loadContainers;
         ClassIdToString = Enum
@@ -356,21 +368,21 @@ public partial class AssetDocumentViewModel : Document
                 var assetBf = Workspace.GetBaseField(asset);
                 if (assetBf is null)
                 {
-                    await MessageBoxUtil.ShowDialog("Read error", "Tried to check for component fields but couldn't deserialize the asset.");
+                    await _dialogSvc.ShowMessageBox("Read error", "Tried to check for component fields but couldn't deserialize the asset.");
                     return;
                 }
 
                 var assetBfGoPtr = assetBf["m_GameObject"];
                 if (assetBfGoPtr.IsDummy)
                 {
-                    await MessageBoxUtil.ShowDialog("Not a GameObject or component", "The selected asset must be a GameObject or GameObject component.");
+                    await _dialogSvc.ShowMessageBox("Not a GameObject or component", "The selected asset must be a GameObject or GameObject component.");
                     return;
                 }
 
                 asset = Workspace.GetAssetInst(asset.FileInstance, assetBfGoPtr);
                 if (asset is null)
                 {
-                    await MessageBoxUtil.ShowDialog("Invalid GameObject reference", "Can't find component's GameObject. Do you need to load a dependency?");
+                    await _dialogSvc.ShowMessageBox("Invalid GameObject reference", "Can't find component's GameObject. Do you need to load a dependency?");
                     return;
                 }
             }
@@ -409,9 +421,8 @@ public partial class AssetDocumentViewModel : Document
             return;
 
         var exts = new List<string> { "json", "txt", "dat" };
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
 
-        var batchInfos = await dialogService.ShowDialog(new BatchImportViewModel(Workspace, assets, folders[0], exts));
+        var batchInfos = await _dialogSvc.ShowDialog(new BatchImportViewModel(Workspace, assets, folders[0], exts));
         if (batchInfos == null)
             return;
 
@@ -458,7 +469,7 @@ public partial class AssetDocumentViewModel : Document
                     {
                         await Dispatcher.UIThread.InvokeAsync(async () =>
                         {
-                            await MessageBoxUtil.ShowDialog("Parse error",
+                            await _dialogSvc.ShowMessageBox("Parse error",
                                 $"Error in file {Path.GetFileName(selectedFilePath)}:\n{exceptionMessage}");
                         });
                         continue;
@@ -475,13 +486,13 @@ public partial class AssetDocumentViewModel : Document
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Import Error", "An error occurred: " + ex.Message);
+            await _dialogSvc.ShowMessageBox("Import Error", "An error occurred: " + ex.Message);
         }
         finally
         {
             foreach (var fileName in fileNamesToDirty)
             {
-                if (Workspace.ItemLookup.TryGetValue(fileName, out var fileToDirty))
+                if (Workspace.TryGetItem(fileName, out var fileToDirty))
                 {
                     Workspace.Dirty(fileToDirty);
                 }
@@ -502,11 +513,11 @@ public partial class AssetDocumentViewModel : Document
             AllowMultiple = false,
             FileTypeFilter = new[]
             {
-            new FilePickerFileType("UABEA json dump (*.json)") { Patterns = new[] { "*.json" } },
-            new FilePickerFileType("UABE txt dump (*.txt)") { Patterns = new[] { "*.txt" } },
-            new FilePickerFileType("Raw dump (*.dat)") { Patterns = new[] { "*.dat" } },
-            new FilePickerFileType("All files (*.*)") { Patterns = new[] { "*" } },
-        },
+                new FilePickerFileType("UABEA json dump (*.json)") { Patterns = new[] { "*.json" } },
+                new FilePickerFileType("UABE txt dump (*.txt)") { Patterns = new[] { "*.txt" } },
+                new FilePickerFileType("Raw dump (*.dat)") { Patterns = new[] { "*.dat" } },
+                new FilePickerFileType("All files (*.*)") { Patterns = new[] { "*" } },
+            },
         });
 
         var files = FileDialogUtils.GetOpenFileDialogFiles(result);
@@ -549,22 +560,22 @@ public partial class AssetDocumentViewModel : Document
 
                     await Dispatcher.UIThread.InvokeAsync(() =>
                     {
-                        var fileToDirty = Workspace.ItemLookup[asset.FileInstance.name];
-                        Workspace.Dirty(fileToDirty);
+                        if (Workspace.TryGetItem(asset.FileInstance.name, out var fileToDirty))
+                            Workspace.Dirty(fileToDirty);
                     });
                 }
                 else if (exception != null)
                 {
                     await Dispatcher.UIThread.InvokeAsync(async () =>
                     {
-                        await MessageBoxUtil.ShowDialog("Import Error", exception);
+                        await _dialogSvc.ShowMessageBox("Import Error", exception);
                     });
                 }
             });
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Import Error", ex.Message);
+            await _dialogSvc.ShowMessageBox("Import Error", ex.Message);
         }
         finally
         {
@@ -581,19 +592,20 @@ public partial class AssetDocumentViewModel : Document
             return;
         }
 
-        var maxNameLen = ConfigurationManager.Settings.ExportNameLength;
-        var exportJustNames = ConfigurationManager.Settings.ExportImportJustNames;
+        var maxNameLen = Workspace.ConfigSettings.ExportNameLength;
+        var exportJustNames = Workspace.ConfigSettings.ExportImportJustNames;
         var filesToWrite = new List<(AssetInst Asset, string Path)>();
 
         if (SelectedItems.Count > 1)
         {
-            var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-            var exportType = await dialogService.ShowDialog(new SelectDumpViewModel(true));
+            var exportType = await _dialogSvc.ShowDialog(new SelectDumpViewModel(true));
             if (exportType == null)
             {
                 return;
             }
 
+            // needed to workaround bug on windows where two windows
+            // opening back to back can cause the window to freeze.
             await Task.Yield();
 
             var exportExt = exportType switch
@@ -713,7 +725,7 @@ public partial class AssetDocumentViewModel : Document
         }
         catch (Exception ex)
         {
-            await MessageBoxUtil.ShowDialog("Export Error", ex.Message);
+            await _dialogSvc.ShowMessageBox("Export Error", ex.Message);
         }
         finally
         {
@@ -726,7 +738,7 @@ public partial class AssetDocumentViewModel : Document
         if (SelectedItems.Count == 0)
         {
             PluginsItems.Clear();
-            PluginsItems.Add(new PluginItemInfo("No assets selected", null, this));
+            PluginsItems.Add(new PluginItemInfo("No assets selected", null, this, _pluginFuncs));
             return;
         }
 
@@ -740,18 +752,29 @@ public partial class AssetDocumentViewModel : Document
         if (pluginsList.Count == 0)
         {
             PluginsItems.Clear();
-            PluginsItems.Add(new PluginItemInfo("No plugins available", null, this));
+            PluginsItems.Add(new PluginItemInfo("No plugins available", null, this, _pluginFuncs));
         }
         else
         {
             PluginsItems.Clear();
             foreach (var plugin in pluginsList)
             {
-                PluginsItems.Add(new PluginItemInfo(plugin.Option.Name, plugin.Option, this));
+                PluginsItems.Add(new PluginItemInfo(plugin.Option.Name, plugin.Option, this, _pluginFuncs));
             }
         }
 
         ShowPluginsContextMenuAction?.Invoke();
+    }
+
+    public async void ShowReferencesDialog()
+    {
+        if (SelectedItems.Count < 1)
+        {
+            return;
+        }
+
+        await _dialogSvc.ShowMessageBox("Not implemented", "Not implemented yet, come back later!");
+        //_dialogSvc.Show(_vmFac.AssetReferences(Workspace, SelectedItems[0]));
     }
 
     public void EditDump()
@@ -764,8 +787,7 @@ public partial class AssetDocumentViewModel : Document
 
     public async void AddAsset()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-        var result = await dialogService.ShowDialog(new AddAssetViewModel(Workspace, FileInsts));
+        var result = await _dialogSvc.ShowDialog(_vmFac.AddAsset(Workspace, FileInsts));
         if (result == null)
         {
             return;
@@ -791,7 +813,7 @@ public partial class AssetDocumentViewModel : Document
             ? "these assets"
             : "this asset";
 
-        var dialogRes = await MessageBoxUtil.ShowDialog(
+        var dialogRes = await _dialogSvc.ShowMessageBox(
             "Remove asset",
             $"Are you sure you want to remove {singPlurStr}? Remaining references to {singPlurStr} will not be fixed.",
             MessageBoxType.YesNo
@@ -819,12 +841,11 @@ public partial class AssetDocumentViewModel : Document
 
     public async void SetTypeFilter()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
 
         // if not generated already, find all unique types to filter on
         _filterTypes ??= SelectTypeFilterViewModel.MakeTypeFilterTypes(Workspace, Items);
 
-        var result = await dialogService.ShowDialog(new SelectTypeFilterViewModel(_filterTypes));
+        var result = await _dialogSvc.ShowDialog(new SelectTypeFilterViewModel(_filterTypes));
         if (result == null)
             return;
 
@@ -894,6 +915,9 @@ public partial class AssetDocumentViewModel : Document
         ContextMenuItems.Add(new MenuOptionViewModel("Edit Data",
             new RelayCommand(EditDump), null, ApplicationExtensions.GetIconPath("action-view-info.png")));
 
+        ContextMenuItems.Add(new MenuOptionViewModel("References to this asset",
+            new RelayCommand(ShowReferencesDialog, () => selected.Count == 1)));
+
         ContextMenuItems.Add(new MenuOptionViewModel("-"));
 
         var pluginsMenu = new MenuOptionViewModel("Plugins", null, null, ApplicationExtensions.GetIconPath("action-plugins.png"))
@@ -910,7 +934,7 @@ public partial class AssetDocumentViewModel : Document
             {
                 pluginsMenu.Items.Add(new MenuOptionViewModel(
                     plugin.Option.Name,
-                    new RelayCommand(() => plugin.Option.Execute(Workspace, new UavPluginFunctions(), pluginTypes, SelectedItems))
+                    new RelayCommand(() => plugin.Option.Execute(Workspace, _pluginFuncs, pluginTypes, SelectedItems))
                 ));
             }
         }

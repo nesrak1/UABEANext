@@ -34,8 +34,9 @@ public partial class ImagePreviewViewModel : ViewModelBase
     private IBrush _previewBackground = Brushes.Transparent;
 
     private int _bgIndex = 0;
-    private readonly IBrush[] _backgrounds = [
-       Brushes.Transparent,
+    private readonly IBrush[] _backgrounds =
+    [
+        Brushes.Transparent,
         // Checkerboard pattern
         new DrawingBrush
         {

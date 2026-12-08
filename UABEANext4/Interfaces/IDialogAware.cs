@@ -8,7 +8,6 @@ public interface IDialogAware
     public int Width { get; }
     public int Height { get; }
     public bool IsModal { get; }
-
 }
 
 public interface IDialogAware<TResult> : IDialogAware

@@ -118,10 +118,18 @@ public class MeshPreviewerControl : OpenGlControlBase, ICustomHitTest
             var skip = gl.Normals.Length / vertexCount;
             for (var i = 0; i < vertexCount; i++)
             {
+                Vector3 pos, norm;
+
+                pos = new Vector3(gl.Vertices[i * 3], gl.Vertices[i * 3 + 1], gl.Vertices[i * 3 + 2]);
+                if (gl.Normals.Length > 0)
+                    norm = new Vector3(-gl.Normals[i * skip], gl.Normals[i * skip + 1], gl.Normals[i * skip + 2]);
+                else
+                    norm = new Vector3(0, 0, 1); // random arbitrary direction hack (it kept erroring and getting in my way)
+
                 _points[i] = new Vertex
                 {
-                    Position = new Vector3(gl.Vertices[i * 3], gl.Vertices[i * 3 + 1], gl.Vertices[i * 3 + 2]),
-                    Normal = new Vector3(-gl.Normals[i * skip], gl.Normals[i * skip + 1], gl.Normals[i * skip + 2])
+                    Position = pos,
+                    Normal = norm
                 };
             }
         }

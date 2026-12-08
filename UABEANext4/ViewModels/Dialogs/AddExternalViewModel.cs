@@ -4,7 +4,7 @@ using System;
 using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
 using UABEANext4.Interfaces;
-using UABEANext4.Util;
+using UABEANext4.Logic.Dialogs;
 
 namespace UABEANext4.ViewModels.Dialogs;
 
@@ -32,8 +32,12 @@ public partial class AddExternalViewModel : ViewModelBaseValidator, IDialogAware
 
     public event Action<AssetsFileExternal?>? RequestClose;
 
-    public AddExternalViewModel(AssetsFileExternal? external)
+    private readonly IDialogService _dialogSvc;
+
+    public AddExternalViewModel(AssetsFileExternal? external, IDialogService dialogSvc)
     {
+        _dialogSvc = dialogSvc;
+
         if (external != null)
         {
             FileName = external.PathName;
@@ -82,7 +86,7 @@ public partial class AddExternalViewModel : ViewModelBaseValidator, IDialogAware
 
     private async Task ShowInvalidOptionsBox()
     {
-        await MessageBoxUtil.ShowDialog("Error", "Invalid options provided.");
+        await _dialogSvc.ShowMessageBox("Error", "Invalid options provided.");
     }
 
     public void BtnCancel_Click()

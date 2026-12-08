@@ -1,9 +1,5 @@
-using Avalonia;
-using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using System;
-using System.ComponentModel;
-using UABEANext4.Util;
 
 namespace UABEANext4.Logic.Configuration;
 
@@ -50,28 +46,6 @@ public partial class ConfigurationValues : ObservableObject
     [property: ConfigTitle("Full Crop Sprites")]
     [property: ConfigDesc("When unchecked, sprites are placed on a virtual canvas with padding. When checked, sprites are fully cropped.")]
     private bool _fullCropSprites = true;
-
-    private readonly Action<int> _saveDebounceFunc = DebounceUtils.Debounce(
-        (int _) => ConfigurationManager.SaveConfig(), 500);
-
-    protected override void OnPropertyChanged(PropertyChangedEventArgs e)
-    {
-        base.OnPropertyChanged(e);
-
-        // special case: theme updates immediately
-        if (e.PropertyName == nameof(ThemeType) && Application.Current is not null)
-        {
-            Application.Current.RequestedThemeVariant = ThemeType switch
-            {
-                ConfigurationThemeType.Auto => ThemeVariant.Default,
-                ConfigurationThemeType.Light => ThemeVariant.Light,
-                ConfigurationThemeType.Dark => ThemeVariant.Dark,
-                _ => ThemeVariant.Default // shouldn't happen
-            };
-        }
-
-        _saveDebounceFunc(0);
-    }
 }
 
 [AttributeUsage(AttributeTargets.Property)]

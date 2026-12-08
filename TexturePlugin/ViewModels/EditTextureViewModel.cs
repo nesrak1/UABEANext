@@ -6,7 +6,6 @@ using System.ComponentModel.DataAnnotations;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Interfaces;
 using UABEANext4.Plugins;
-using UABEANext4.Util;
 using UABEANext4.ViewModels;
 using ColorSpaceEnm = TexturePlugin.Logic.EditTexture.ColorSpace;
 using FilterModeEnm = TexturePlugin.Logic.EditTexture.FilterMode;
@@ -332,7 +331,7 @@ public partial class EditTextureViewModel : ViewModelBaseValidator, IDialogAware
 
     private async Task ShowInvalidOptionsBox()
     {
-        await MessageBoxUtil.ShowDialog("Error", "Invalid options provided.");
+        await _pluginFuncs.ShowMessageDialog("Error", "Invalid options provided.");
     }
 }
 

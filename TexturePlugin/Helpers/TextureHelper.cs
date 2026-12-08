@@ -5,6 +5,7 @@ using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic.AssetInfo;
 
 namespace TexturePlugin.Helpers;
+
 public static class TextureHelper
 {
     public static AssetTypeValueField? GetByteArrayTexture(Workspace workspace, AssetInst tex)
@@ -50,7 +51,7 @@ public static class TextureHelper
                 using Stream stream = File.OpenRead(fixedStreamPath);
                 stream.Position = (long)texFile.m_StreamData.offset;
                 texFile.pictureData = new byte[texFile.m_StreamData.size];
-                stream.Read(texFile.pictureData, 0, (int)texFile.m_StreamData.size);
+                stream.ReadExactly(texFile.pictureData, 0, (int)texFile.m_StreamData.size);
             }
             else
             {

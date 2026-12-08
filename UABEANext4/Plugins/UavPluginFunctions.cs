@@ -1,9 +1,8 @@
 ﻿using Avalonia.Platform.Storage;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using System;
 using System.Threading.Tasks;
 using UABEANext4.Interfaces;
-using UABEANext4.Services;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Util;
 using UABEANext4.ViewModels.Dialogs;
 
@@ -14,9 +13,9 @@ public class UavPluginFunctions : IUavPluginFunctions
     private readonly IDialogService _dialogService;
     private readonly IStorageProvider _storageProvider;
 
-    public UavPluginFunctions()
+    public UavPluginFunctions(IDialogService dialogService)
     {
-        _dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+        _dialogService = dialogService;
 
         var storageProvider = StorageService.GetStorageProvider() ??
             throw new InvalidOperationException("The requested service type was not registered.");
@@ -53,7 +52,6 @@ public class UavPluginFunctions : IUavPluginFunctions
 
     public async Task ShowMessageDialog(string title, string message)
     {
-        var messageBoxVm = new MessageBoxViewModel(title, message, MessageBoxType.OK);
-        await _dialogService.ShowDialog(messageBoxVm);
+        await _dialogService.ShowMessageBox(title, message, MessageBoxType.OK);
     }
 }

@@ -1,15 +1,13 @@
 ﻿using AssetsTools.NET;
 using AssetsTools.NET.Extra;
 using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.DependencyInjection;
 using DynamicData;
 using DynamicData.Binding;
 using System;
 using System.Collections.ObjectModel;
 using UABEANext4.AssetWorkspace;
-using UABEANext4.Services;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.ViewModels;
-using UABEANext4.ViewModels.Dialogs;
 
 namespace UABEANext4.Logic.AssetInfo;
 
@@ -18,8 +16,8 @@ public partial class ExternalInfo : ViewModelBase
     public ObservableCollection<AssetsFileExternal> Externals { get; set; } = [];
     public ReadOnlyObservableCollection<string> ExternalsDisplay { get; init; }
 
-    private Workspace _workspace;
-    private AssetsFileInstance? _fileInst;
+    private readonly Workspace _workspace;
+    private readonly AssetsFileInstance? _fileInst;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAssetSelected))]
@@ -27,13 +25,20 @@ public partial class ExternalInfo : ViewModelBase
     [NotifyPropertyChangedFor(nameof(CanSelectedAssetMoveDown))]
     public int _selectedExternIndex = -1;
 
+    private readonly ViewModelFactory _vmFac;
+    private readonly IDialogService _dialogSvc;
+
     public bool IsAssetSelected => SelectedExtern != null;
     public bool CanSelectedAssetMoveUp => SelectedExternIndex != 0;
     public bool CanSelectedAssetMoveDown => SelectedExternIndex != Externals.Count - 1;
     public AssetsFileExternal? SelectedExtern => SelectedExternIndex != -1 ? Externals[SelectedExternIndex] : null;
 
-    public ExternalInfo(Workspace workspace, AssetsFileInstance fileInst)
+    public ExternalInfo(Workspace workspace, AssetsFileInstance fileInst,
+        ViewModelFactory vmFac, IDialogService dialogSvc)
     {
+        _vmFac = vmFac;
+        _dialogSvc = dialogSvc;
+
         var externals = fileInst.file.Metadata.Externals;
         foreach (var external in externals)
         {
@@ -76,8 +81,7 @@ public partial class ExternalInfo : ViewModelBase
 
     public async void Add_Click()
     {
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-        var newExtern = await dialogService.ShowDialog(new AddExternalViewModel(null));
+        var newExtern = await _dialogSvc.ShowDialog(_vmFac.AddExternal(null));
         if (newExtern == null)
         {
             return;
@@ -93,8 +97,7 @@ public partial class ExternalInfo : ViewModelBase
             return;
         }
 
-        var dialogService = Ioc.Default.GetRequiredService<IDialogService>();
-        var newExtern = await dialogService.ShowDialog(new AddExternalViewModel(SelectedExtern));
+        var newExtern = await _dialogSvc.ShowDialog(_vmFac.AddExternal(SelectedExtern));
         if (newExtern == null)
         {
             return;
@@ -138,16 +141,4 @@ public partial class ExternalInfo : ViewModelBase
             SelectedExternIndex = index + 1;
         }
     }
-
-    private ExternalInfo()
-    {
-        _workspace = new Workspace();
-        ExternalsDisplay = new ReadOnlyObservableCollection<string>(new ObservableCollection<string>());
-    }
-
-    public static ExternalInfo Empty { get; } = new()
-    {
-        Externals = [],
-        ExternalsDisplay = new ReadOnlyObservableCollection<string>(new ObservableCollection<string>())
-    };
 }

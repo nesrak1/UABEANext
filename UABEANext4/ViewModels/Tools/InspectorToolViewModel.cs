@@ -5,6 +5,8 @@ using System;
 using System.Collections.ObjectModel;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
+using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 
 namespace UABEANext4.ViewModels.Tools;
 
@@ -20,8 +22,8 @@ public partial class InspectorToolViewModel : Tool
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public InspectorToolViewModel()
     {
-        Workspace = new();
-        ActiveAssets = new();
+        Workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
+        ActiveAssets = [];
 
         Id = TOOL_TITLE.Replace(" ", "");
         Title = TOOL_TITLE;

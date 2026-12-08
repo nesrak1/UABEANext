@@ -16,25 +16,26 @@ public partial class SettingsViewModel : ViewModelBase, IDialogAware
     public int Height => 550;
     public bool IsModal => true;
 
-    public SettingsViewModel()
+    public SettingsViewModel(ConfigurationService configSvc)
     {
         var properties = typeof(ConfigurationValues)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance);
 
+        var configSettings = configSvc.Settings;
         foreach (var property in properties)
         {
             var propType = property.PropertyType;
             if (propType == typeof(bool))
             {
-                ConfigItems.Add(new ConfigurationBooleanItem(property));
+                ConfigItems.Add(new ConfigurationBooleanItem(property, configSettings));
             }
             else if (propType == typeof(int))
             {
-                ConfigItems.Add(new ConfigurationIntegerItem(property));
+                ConfigItems.Add(new ConfigurationIntegerItem(property, configSettings));
             }
             else if (propType.IsEnum)
             {
-                ConfigItems.Add(new ConfigurationEnumItem(property));
+                ConfigItems.Add(new ConfigurationEnumItem(property, configSettings));
             }
         }
     }

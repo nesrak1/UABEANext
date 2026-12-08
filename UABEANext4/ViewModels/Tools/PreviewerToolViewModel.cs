@@ -5,6 +5,8 @@ using Dock.Model.Mvvm.Controls;
 using System;
 using UABEANext4.AssetWorkspace;
 using UABEANext4.Logic;
+using UABEANext4.Logic.Configuration;
+using UABEANext4.Logic.Dialogs;
 using UABEANext4.Logic.Mesh;
 using UABEANext4.Plugins;
 
@@ -26,13 +28,14 @@ public partial class PreviewerToolViewModel : Tool
     [ObservableProperty]
     public ImagePreviewViewModel _imagePreview = new();
 
-    // defer this to first preview since dialogs won't exist until after initial load
-    private readonly Lazy<UavPluginFunctions> _uavPluginFuncs = new(() => new UavPluginFunctions());
+    private readonly IUavPluginFunctions _pluginFuncs;
 
     [Obsolete("This constructor is for the designer only and should not be used directly.", true)]
     public PreviewerToolViewModel()
     {
-        Workspace = new();
+        _pluginFuncs = new UavPluginFunctions(new DummyDialogService());
+
+        Workspace = new Workspace(new DummyDialogService(), new ConfigurationValues());
 
         Id = TOOL_TITLE.Replace(" ", "");
         Title = TOOL_TITLE;
@@ -41,8 +44,11 @@ public partial class PreviewerToolViewModel : Tool
         _activeMesh = new MeshObj();
     }
 
-    public PreviewerToolViewModel(Workspace workspace)
+    public PreviewerToolViewModel(Workspace workspace,
+        IDialogService dialogSvc, IUavPluginFunctions pluginFuncs)
     {
+        _pluginFuncs = pluginFuncs;
+
         Workspace = workspace;
 
         Id = TOOL_TITLE.Replace(" ", "");
@@ -96,7 +102,7 @@ public partial class PreviewerToolViewModel : Tool
             {
                 ActivePreviewType = PreviewerToolPreviewType.Image;
 
-                var (image, format) = prev.ExecuteImage(Workspace, _uavPluginFuncs.Value, asset, out string? error);
+                var (image, format) = prev.ExecuteImage(Workspace, _pluginFuncs, asset, out string? error);
                 if (image != null)
                 {
                     ImagePreview.UpdateImage(image, (AssetsTools.NET.Texture.TextureFormat?)format);
@@ -111,7 +117,7 @@ public partial class PreviewerToolViewModel : Tool
             {
                 ActivePreviewType = PreviewerToolPreviewType.Text;
 
-                var textString = prev.ExecuteText(Workspace, _uavPluginFuncs.Value, asset, out string? error);
+                var textString = prev.ExecuteText(Workspace, _pluginFuncs, asset, out string? error);
                 if (textString != null)
                 {
                     ActiveDocument = new TextDocument(textString);
@@ -126,7 +132,7 @@ public partial class PreviewerToolViewModel : Tool
             {
                 ActivePreviewType = PreviewerToolPreviewType.Mesh;
 
-                var meshObj = prev.ExecuteMesh(Workspace, _uavPluginFuncs.Value, asset, out string? error);
+                var meshObj = prev.ExecuteMesh(Workspace, _pluginFuncs, asset, out string? error);
                 if (meshObj != null)
                 {
                     ActiveMesh = meshObj;
